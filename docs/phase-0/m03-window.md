@@ -28,9 +28,13 @@ Send button and an empty response pane. Done when:
 
 ## Results
 
-Done on 2026-12-02, in one session. CI has not run with GPUI yet: the first
-push will tell whether the Ubuntu job's system packages are enough, and how
-long the jobs now take (see *Open* below).
+Done on 2026-12-02, in one session.
+
+**First CI run with GPUI** ([46934123703](https://github.com/zgarciaa/kerux/actions/runs/46934123703),
+push of `1185617`, cold cache): `check (windows-latest)` 15 min 24 s,
+`check (ubuntu-latest)` 8 min 29 s, `deny` 48 s, all green. The Ubuntu job's
+system packages (from m02, untested until now) are enough to build GPUI.
+`CI macOS` did not run (manual only, below).
 
 **Checked**, on Windows 11 (Rust 1.100.0) and WSL Ubuntu (Rust 1.100.1):
 
@@ -90,12 +94,12 @@ also send.
 
 **Open:**
 
-- **CI cost.** The first debug build of the GUI took about 13 minutes on
-  Windows (8 threads) and 15 in WSL. The CI jobs build twice (clippy and
-  test), and `rust-cache` only helps when the lock does not change. If a
-  cold run takes some 25 minutes per OS, a push to `main` costs about 50
-  billed minutes on Windows (2×), 25 on Ubuntu and some 250 on macOS (10×),
-  against 2,000 free minutes a month. To be measured on the first push.
+- **CI cost.** A cold push to `main` now bills about 42 minutes (Windows
+  16 at 2×, Ubuntu 9, `deny` 1; jobs round up to the minute), against 2,000
+  free minutes a month, so some 45 cold pushes. Runs with a warm
+  `rust-cache` (same `Cargo.lock`) should be much shorter; not measured yet.
+  A macOS run at a similar 10–15 minutes would bill 100–150, which is why it
+  is manual.
 - macOS: untested. `CI macOS` now runs by hand only (owner, 2026-12-02):
   started once to close milestone 2's macOS criterion and check this
   milestone, and again before Gate 1; on every push and PR once the repo is
