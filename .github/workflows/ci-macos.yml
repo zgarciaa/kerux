@@ -1,12 +1,12 @@
 # macOS runs apart from CI so that it never blocks it: hosted macOS runners
 # can go unassigned for lack of capacity (the job is then cancelled), and
-# while the repo is private their minutes count 10x. It runs on pushes to
-# main and by hand, not on pull requests (Q19).
+# while the repo is private their minutes count 10x. Since GPUI entered the
+# build (Phase 0, milestone 3) a run takes many minutes, so it runs by hand
+# only, at chosen points (before Gate 1); every push and pull request once
+# the repo is public (Q19).
 name: CI macOS
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:
