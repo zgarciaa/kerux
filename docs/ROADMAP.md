@@ -54,7 +54,7 @@ is available ([Q4](open-questions.md#q4)).
 
 | Area | Choice | Notes |
 |---|---|---|
-| GUI | **GPUI + gpui-component** | Tree-sitter editor, virtualized tables and lists already there. Pre-1.0: pinned to an exact git rev. **Plan B: iced 0.14** |
+| GUI | **GPUI + gpui-component** | Tree-sitter editor, virtualized tables and lists already there. Pre-1.0: pinned to an exact version (`gpui-kit`, see `docs/gpui-notes.md`). **Plan B: iced 0.14** |
 | Async runtime | tokio | On a dedicated engine thread; results come back to GPUI through channels. Zed's `gpui_tokio` is a candidate bridge |
 | HTTP | reqwest (hyper) + rustls | No OpenSSL (banned in `deny.toml`); timeouts, proxies, client certs. Phase timings (DNS, connect, TLS) are not exposed by reqwest: v0.1 shows total and time to first byte ([Q14](open-questions.md#q14)) |
 | WebSocket (Phase 4) | tokio-tungstenite | |
@@ -132,7 +132,7 @@ marketplace. "No" is written down here when a request comes in.
 
 | Risk | Mitigation |
 |---|---|
-| GPUI changes its API before 1.0 | Pinned rev; `core` has no UI; iced as plan B |
+| GPUI changes its API before 1.0 | Pinned version; `core` has no UI; iced as plan B |
 | Thin GPUI documentation | gpui-component examples and Zed's code; what is learned goes to `docs/gpui-notes.md` |
 | GPUI executor + tokio integration | Solved first, Phase 0 [milestone 5](phase-0/m05-async-bridge.md) |
 | Platform differences | CI on the three platforms from day one |

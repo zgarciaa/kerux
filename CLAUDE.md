@@ -30,8 +30,10 @@ Status: Phase 0 in progress. Milestone 2 (workspace, licenses, CI) done
 - **Secrets never touch collection files, logs or history.** Keychain via
   `keyring`; files hold references; history stores `***`.
 - **Local-first.** No accounts, no telemetry, no network calls of our own.
-- **GPUI and gpui-component are pinned to exact git revs.** Changing the rev
-  is its own commit with notes in `docs/gpui-notes.md`.
+- **GPUI and gpui-component are pinned to an exact version** (`gpui-kit =
+  x.y.z`, which pins its `gpui-pre` snapshot with `=`; upstream no longer
+  works from git revs). A bump is its own commit with notes in
+  `docs/gpui-notes.md`.
 - **Ask before adding a dependency.** No OpenSSL (rustls only).
 - **All code comments, docs and identifiers in English.**
 - **Conventional Commits** (`feat(core): ...`, `fix(http): ...`,

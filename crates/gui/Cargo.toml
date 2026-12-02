@@ -10,3 +10,9 @@ publish.workspace = true
 [[bin]]
 name = "kerux-gui"
 path = "src/main.rs"
+
+[dependencies]
+gpui-kit.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

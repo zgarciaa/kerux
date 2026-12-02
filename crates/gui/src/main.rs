@@ -1,5 +1,8 @@
-//! `kerux-gui`: the desktop app (Phase 0, milestone 3).
+//! `kerux-gui`: the desktop binary.
+
+// No console window behind the app in release builds on Windows.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    println!("kerux-gui {}", env!("CARGO_PKG_VERSION"));
+    kerux_gui::run();
 }

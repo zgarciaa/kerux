@@ -5,7 +5,7 @@ members = ["crates/*", "xtask"]
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.92"
 license = "MIT OR Apache-2.0"
 publish = false
 
@@ -15,6 +15,17 @@ publish = false
 
 # xtask only: reads `cargo metadata` for `arch-check`.
 serde_json = "1"
+
+# GUI. GPUI Kit re-exports GPUI (the `gpui-pre` snapshot of Zed's GPUI, which
+# it pins with `=`), gpui-component and its icons. Exact version: a bump is
+# its own commit with notes in docs/gpui-notes.md. Default features minus
+# `web-threads`, which only affects wasm32.
+gpui-kit = { version = "=0.12.0", default-features = false, features = [
+    "gpui-pre",
+    "component",
+    "assets",
+    "x11",
+] }
 
 [profile.release]
 opt-level = 3
