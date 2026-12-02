@@ -8,18 +8,21 @@ description: Measure Kerux's RAM (RSS, plus private), startup, binary size, fram
 The budget in `docs/ROADMAP.md` is a hard requirement. This skill runs the
 benchmark, interprets it and reports it.
 
-**Status:** the xtask lands in Phase 0 milestone 4
-(`docs/phase-0/m04-measurement.md`). Until then, say that it does not exist
-yet instead of improvising a measurement. Scenarios marked with a milestone
-exist from that milestone on; before it, their ops are reported as
-`skipped`.
+**Status:** the xtask exists since Phase 0 milestone 4
+(`docs/phase-0/m04-measurement.md`): `idle`, `startup`, `size`, `cancel` and
+`large-json` run. `cancel` and `large-json` report their ops as `skipped`
+until the milestone that implements them (5 and 6); the later scenarios
+print that they land later and measure nothing. Never improvise a
+measurement the xtask does not make.
 
 ## Run
 
 ```powershell
 cargo xtask perf-bench                         # idle: RSS after 30 s, vs budget
 cargo xtask perf-bench --no-build              # reuse the release binary
-cargo xtask perf-bench --scenario startup      # 20 launches: median and max to a usable frame
+cargo xtask perf-bench --idle-secs 5           # shorter idle wait (not a budget reading)
+cargo xtask perf-bench --scenario startup      # 20 launches (+1 warm-up): median and max to a usable frame
+cargo xtask perf-bench --scenario startup --runs 5
 cargo xtask perf-bench --scenario size         # release binary sizes
 cargo xtask perf-bench --scenario cancel       # P0 m5: cancel a hung request, frames
 cargo xtask perf-bench --scenario large-json   # P0 m6: 10 MB JSON, RSS and frames
@@ -27,7 +30,13 @@ cargo xtask perf-bench --scenario cli-overhead # P1 m2: per request vs curl
 cargo xtask perf-bench --scenario collection   # P2 m2: idle with a 500-request collection
 cargo xtask perf-bench --scenario typing       # P2 m2: key -> frame p50 / p95 / max
 cargo xtask perf-bench --scenario history      # P2 m2: 10k entries, first page, memory back
+cargo xtask bench-server --port 8787           # the local server alone: /hang, /json/<bytes>, /echo
 ```
+
+The release build uses fat LTO and takes minutes; on this machine build with
+`-j 4` (`cargo build --release -p kerux-gui -j 4`) and then run with
+`--no-build`. In WSL, set `CARGO_TARGET_DIR=~/.cache/kerux-target` so the
+Windows and Linux builds do not share `target/`.
 
 Linux numbers come from WSL Ubuntu (WSLg): run the same command there, once
 with Wayland and once with `WAYLAND_DISPLAY` unset (X11 through XWayland).
@@ -35,14 +44,22 @@ with Wayland and once with `WAYLAND_DISPLAY` unset (X11 through XWayland).
 ## How it works
 
 The xtask builds the release binary and launches it with
-`KERUX_BENCH=1`. The app prints `first_frame_ms=<n>` to stderr, reads
-`bench:<op> [args]` lines from stdin and acks each on stderr with
-`bench op=<op> …`. An op not acked in 2 s (10 s for network ops) is
-`skipped`, not failed. `bench:stats` reports `frame_max_us` since the last
-`bench:stats` (frame start to just before present). Memory: Windows
+`KERUX_BENCH=1` (`crates/gui/src/bench.rs`). The app prints
+`first_frame_ms=<n>` to stderr: OS process creation (Windows
+`GetProcessTimes`; Linux `/proc/self/stat` start time, 10 ms steps) to just
+after the present of the first frame in which the URL input has focus. It
+reads `bench:<op> [args]` lines from stdin and acks each on stderr with
+`bench op=<op> key=value…`; an op it does not know yet gets `bench unknown
+op=<op>`. Either that or no ack in 2 s (10 s for network ops) is `skipped`,
+not failed. `bench:stats` reports `frame_max_us` and `frames` since the last
+`bench:stats`; a frame is timed from the start of the request view's
+`render` to the end of its paint (a deferred canvas painted last), so
+present and vsync waits do not count. `bench:quit` exits. Memory: Windows
 `GetProcessMemoryInfo` (Working Set as RSS, Private Bytes recorded); Linux
-`VmRSS` and `smaps_rollup` private. Network scenarios use `xtask
-bench-server` on localhost. Exit code 1 means a budget was exceeded.
+`VmRSS` and `smaps_rollup` private; the largest of 5 samples 200 ms apart.
+Memory and sizes are MiB. Network scenarios start `bench-server` on
+127.0.0.1 inside the xtask. Exit code 1 means a budget was exceeded or the
+app could not be measured; 2 is a usage error.
 
 ## Interpret
 
@@ -57,7 +74,9 @@ bench-server` on localhost. Exit code 1 means a budget was exceeded.
 | Longest frame while loading, scrolling, folding, cancelling | < 16 ms |
 
 - On WSLg, the GPU path (Vulkan via `dzn`, or a software rasterizer) moves
-  RAM and startup a lot; always report which one ran.
+  RAM and startup a lot; always report which one ran. As of Phase 0
+  milestone 3 it is lavapipe (software Vulkan): see `docs/gpui-notes.md`.
+- `frames while idle` is not zero: the URL input's cursor blinks.
 - If idle regresses, compare the tokio runtime flavor and worker count and
   the GPUI rev before anything else.
 

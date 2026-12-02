@@ -1,0 +1,128 @@
+//! Memory of a running process: RSS (Working Set on Windows) and private
+//! memory (Private Bytes on Windows, `smaps_rollup` private on Linux).
+
+use std::process::Child;
+
+/// One memory sample, in bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mem {
+    pub rss: u64,
+    pub private: u64,
+}
+
+impl Mem {
+    /// The larger of each field: the strict reading of several samples.
+    pub fn max(self, other: Mem) -> Mem {
+        Mem {
+            rss: self.rss.max(other.rss),
+            private: self.private.max(other.private),
+        }
+    }
+}
+
+/// Samples `child` now. `None` if it exited or the OS refused.
+#[cfg(windows)]
+pub fn of(child: &Child) -> Option<Mem> {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    };
+
+    // SAFETY: `PROCESS_MEMORY_COUNTERS_EX` is plain data, valid when zeroed.
+    let mut counters: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
+    let size = u32::try_from(size_of::<PROCESS_MEMORY_COUNTERS_EX>()).ok()?;
+    // SAFETY: the handle is the child's process handle, open with full access
+    // while `child` lives; the pointer and size describe `counters`.
+    let ok = unsafe {
+        GetProcessMemoryInfo(
+            child.as_raw_handle(),
+            (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>(),
+            size,
+        )
+    };
+    (ok != 0).then_some(Mem {
+        rss: counters.WorkingSetSize as u64,
+        private: counters.PrivateUsage as u64,
+    })
+}
+
+/// Samples `child` now. `None` if it exited or `/proc` could not be read.
+#[cfg(target_os = "linux")]
+pub fn of(child: &Child) -> Option<Mem> {
+    let pid = child.id();
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let rollup = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).ok()?;
+    Some(Mem {
+        rss: vm_rss(&status)?,
+        private: smaps_private(&rollup)?,
+    })
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn of(_child: &Child) -> Option<Mem> {
+    None
+}
+
+/// `VmRSS` of `/proc/<pid>/status`, in bytes.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn vm_rss(status: &str) -> Option<u64> {
+    status.lines().find_map(|line| kib_field(line, "VmRSS:"))
+}
+
+/// `Private_Clean + Private_Dirty + Private_Hugetlb` of
+/// `/proc/<pid>/smaps_rollup`, in bytes.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn smaps_private(rollup: &str) -> Option<u64> {
+    let fields = ["Private_Clean:", "Private_Dirty:", "Private_Hugetlb:"];
+    let mut found = false;
+    let total = rollup
+        .lines()
+        .filter_map(|line| fields.iter().find_map(|f| kib_field(line, f)))
+        .inspect(|_| found = true)
+        .sum();
+    found.then_some(total)
+}
+
+/// `<name>   1234 kB` → 1234 × 1024.
+fn kib_field(line: &str, name: &str) -> Option<u64> {
+    let rest = line.strip_prefix(name)?.trim();
+    let kib: u64 = rest.strip_suffix("kB")?.trim().parse().ok()?;
+    Some(kib * 1024)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_vm_rss() {
+        let status = "Name:\tkerux-gui\nVmPeak:\t  900000 kB\nVmRSS:\t   51200 kB\nThreads:\t12\n";
+        assert_eq!(vm_rss(status), Some(51200 * 1024));
+        assert_eq!(vm_rss("Name:\tx\n"), None);
+    }
+
+    #[test]
+    fn sums_private_fields_of_smaps_rollup() {
+        let rollup = "00400000-7ffd [rollup]\nRss:              60000 kB\n\
+                      Shared_Clean:      20000 kB\nPrivate_Clean:      1000 kB\n\
+                      Private_Dirty:     30000 kB\nPrivate_Hugetlb:        0 kB\n";
+        assert_eq!(smaps_private(rollup), Some(31000 * 1024));
+        assert_eq!(smaps_private("Rss: 1 kB\n"), None);
+    }
+
+    #[test]
+    fn max_takes_each_field_apart() {
+        let a = Mem {
+            rss: 10,
+            private: 5,
+        };
+        let b = Mem { rss: 8, private: 7 };
+        assert_eq!(
+            a.max(b),
+            Mem {
+                rss: 10,
+                private: 7
+            }
+        );
+    }
+}

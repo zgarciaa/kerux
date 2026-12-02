@@ -1,0 +1,628 @@
+//! `cargo xtask perf-bench`: the budget of
+//! [docs/ROADMAP.md](../../docs/ROADMAP.md#budget-a-requirement-not-a-goal),
+//! measured on the release build (Phase 0, milestone 4).
+//!
+//! The xtask builds the release binary, launches it with `KERUX_BENCH=1`
+//! (see `kerux_gui::bench`), drives it with `bench:<op>` lines on stdin,
+//! samples its memory and prints the result against the budget. It exits 1
+//! when a value is over budget. Ops the app does not answer yet are reported
+//! as `skipped`, never as failures.
+
+mod app;
+mod budget;
+mod mem;
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use app::{BenchApp, NETWORK_OP_TIMEOUT, OP_TIMEOUT, Reply, SkipReason};
+use budget::{Line, MIB};
+
+const USAGE: &str =
+    "usage: cargo xtask perf-bench [--scenario <name>] [--no-build] [--runs <n>] [--idle-secs <s>]
+
+scenarios:
+  idle         (default) RSS after 30 s without input, one window
+  startup      launches to a usable frame: median and max (--runs, default 20)
+  size         release binary sizes
+  cancel       a request to /hang is cancelled (Phase 0 milestone 5)
+  large-json   a 10 MB JSON response opens and scrolls (Phase 0 milestone 6)
+
+options:
+  --no-build      reuse the release binaries already built
+  --runs <n>      launches for `startup` (one more, uncounted, warms up)
+  --idle-secs <s> seconds without input before the idle sample (default 30)
+
+Exit code 1: a value is over budget (or the app could not be measured).";
+
+/// Scenarios of later milestones, from the `perf-bench` skill.
+const LATER: &[(&str, &str)] = &[
+    ("cli-overhead", "Phase 1 milestone 2"),
+    ("collection", "Phase 2 milestone 2"),
+    ("typing", "Phase 2 milestone 2"),
+    ("history", "Phase 2 milestone 2"),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scenario {
+    Idle,
+    Startup,
+    Size,
+    Cancel,
+    LargeJson,
+}
+
+impl Scenario {
+    fn name(self) -> &'static str {
+        match self {
+            Scenario::Idle => "idle",
+            Scenario::Startup => "startup",
+            Scenario::Size => "size",
+            Scenario::Cancel => "cancel",
+            Scenario::LargeJson => "large-json",
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Options {
+    scenario: Scenario,
+    build: bool,
+    runs: usize,
+    idle: Duration,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Parsed {
+    Run(Options),
+    Later(&'static str, &'static str),
+    Help,
+}
+
+fn parse_args(args: &[String]) -> Result<Parsed, String> {
+    let mut options = Options {
+        scenario: Scenario::Idle,
+        build: true,
+        runs: 20,
+        idle: Duration::from_secs(30),
+    };
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        let mut value = || it.next().ok_or_else(|| format!("{arg} needs a value"));
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Parsed::Help),
+            "--no-build" => options.build = false,
+            "--scenario" => {
+                let name = value()?;
+                options.scenario = match name.as_str() {
+                    "idle" => Scenario::Idle,
+                    "startup" => Scenario::Startup,
+                    "size" => Scenario::Size,
+                    "cancel" => Scenario::Cancel,
+                    "large-json" => Scenario::LargeJson,
+                    other => {
+                        return LATER
+                            .iter()
+                            .find(|(n, _)| *n == other)
+                            .map(|&(n, when)| Parsed::Later(n, when))
+                            .ok_or_else(|| format!("unknown scenario `{other}`"));
+                    }
+                };
+            }
+            "--runs" => {
+                options.runs = value()?
+                    .parse()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or("--runs takes a positive number")?;
+            }
+            "--idle-secs" => {
+                let secs = value()?
+                    .parse()
+                    .map_err(|_| "--idle-secs takes a number of seconds")?;
+                options.idle = Duration::from_secs(secs);
+            }
+            other => return Err(format!("unknown argument `{other}`")),
+        }
+    }
+    Ok(Parsed::Run(options))
+}
+
+pub fn main(args: &[String]) -> ExitCode {
+    let options = match parse_args(args) {
+        Ok(Parsed::Run(options)) => options,
+        Ok(Parsed::Help) => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(Parsed::Later(name, when)) => {
+            println!("perf-bench {name}: skipped, the scenario lands in {when}");
+            return ExitCode::SUCCESS;
+        }
+        Err(err) => {
+            eprintln!("perf-bench: {err}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match run(&options) {
+        Ok(report) => {
+            report.print();
+            if budget::over_budget(&report.lines) {
+                println!("\nresult: OVER BUDGET");
+                ExitCode::FAILURE
+            } else {
+                println!("\nresult: within budget");
+                ExitCode::SUCCESS
+            }
+        }
+        Err(err) => {
+            eprintln!("perf-bench {}: {err}", options.scenario.name());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// What a scenario measured.
+struct Report {
+    title: String,
+    /// Ops sent, in order, with their replies.
+    ops: Vec<(String, Reply)>,
+    notes: Vec<String>,
+    lines: Vec<Line>,
+}
+
+impl Report {
+    fn new(scenario: Scenario) -> Self {
+        Report {
+            title: format!("perf-bench {} on {}", scenario.name(), platform()),
+            ops: Vec::new(),
+            notes: Vec::new(),
+            lines: Vec::new(),
+        }
+    }
+
+    /// Sends an op and records its reply.
+    fn op(&mut self, app: &mut BenchApp, op: &str, args: &str, timeout: Duration) -> Reply {
+        let reply = app.op(op, args, timeout);
+        self.record(op, reply.clone());
+        reply
+    }
+
+    fn record(&mut self, op: &str, reply: Reply) {
+        self.ops.push((op.to_owned(), reply));
+    }
+
+    fn print(&self) {
+        println!("{}", self.title);
+        for note in &self.notes {
+            println!("  {note}");
+        }
+        if !self.ops.is_empty() {
+            println!("\nops:");
+            let width = self.ops.iter().map(|(op, _)| op.len()).max().unwrap_or(0);
+            for (op, reply) in &self.ops {
+                println!("  {op:<width$}   {reply}");
+            }
+        }
+        println!("\n{}", budget::table(&self.lines));
+    }
+}
+
+fn run(options: &Options) -> Result<Report, String> {
+    let scenario = options.scenario;
+    let mut packages = vec!["kerux-gui"];
+    if scenario == Scenario::Size {
+        packages.push("kerux-cli");
+    }
+    if options.build {
+        build_release(&packages)?;
+    }
+    let release = target_dir()?.join("release");
+    let gui = release.join(format!("kerux-gui{}", std::env::consts::EXE_SUFFIX));
+    if !gui.is_file() {
+        return Err(format!(
+            "{} not found; run without --no-build",
+            gui.display()
+        ));
+    }
+    let mut report = Report::new(scenario);
+    report.notes.push(format!("binary: {}", gui.display()));
+    match scenario {
+        Scenario::Idle => idle(&gui, options.idle, &mut report)?,
+        Scenario::Startup => startup(&gui, options.runs, &mut report)?,
+        Scenario::Size => size(&release, &mut report)?,
+        Scenario::Cancel => cancel(&gui, &mut report)?,
+        Scenario::LargeJson => large_json(&gui, &mut report)?,
+    }
+    Ok(report)
+}
+
+fn cargo() -> Command {
+    Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+}
+
+fn build_release(packages: &[&str]) -> Result<(), String> {
+    let mut cmd = cargo();
+    cmd.args(["build", "--release"]);
+    for p in packages {
+        cmd.args(["-p", p]);
+    }
+    let status = cmd
+        .status()
+        .map_err(|err| format!("cannot run cargo: {err}"))?;
+    status
+        .success()
+        .then_some(())
+        .ok_or_else(|| "the release build failed".to_owned())
+}
+
+/// Cargo's target directory (honours `CARGO_TARGET_DIR`).
+fn target_dir() -> Result<PathBuf, String> {
+    let out = cargo()
+        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .output()
+        .map_err(|err| format!("cannot run cargo metadata: {err}"))?;
+    if !out.status.success() {
+        return Err("cargo metadata failed".into());
+    }
+    let meta: Value =
+        serde_json::from_slice(&out.stdout).map_err(|err| format!("cargo metadata: {err}"))?;
+    meta["target_directory"]
+        .as_str()
+        .map(PathBuf::from)
+        .ok_or_else(|| "cargo metadata has no target_directory".into())
+}
+
+/// Windows, macOS, or Linux with its display server (WSLg under WSL).
+fn platform() -> String {
+    if cfg!(windows) {
+        return "Windows".into();
+    }
+    if cfg!(target_os = "macos") {
+        return "macOS".into();
+    }
+    let wsl = std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .is_ok_and(|release| release.to_ascii_lowercase().contains("microsoft"));
+    let set = |var: &str| std::env::var_os(var).is_some_and(|v| !v.is_empty());
+    let display = if set("WAYLAND_DISPLAY") {
+        "Wayland"
+    } else if set("DISPLAY") {
+        "X11"
+    } else {
+        "no display"
+    };
+    format!("{} ({display})", if wsl { "WSLg" } else { "Linux" })
+}
+
+/// Launches the app and waits for its first usable frame.
+fn launch(gui: &Path) -> Result<(BenchApp, u64), String> {
+    let mut app =
+        BenchApp::launch(gui).map_err(|err| format!("cannot launch {}: {err}", gui.display()))?;
+    match app.first_frame_ms() {
+        Ok(ms) => Ok((app, ms)),
+        Err(why) => {
+            let mut msg = format!("no first_frame_ms ({why})");
+            for line in app.other_lines() {
+                msg.push_str("\n  ");
+                msg.push_str(line);
+            }
+            Err(msg)
+        }
+    }
+}
+
+/// Memory samples taken for a reading: the largest of 5, 200 ms apart.
+const MEM_SAMPLES: usize = 5;
+const MEM_EVERY: Duration = Duration::from_millis(200);
+
+fn idle(gui: &Path, wait: Duration, report: &mut Report) -> Result<(), String> {
+    let (mut app, first_frame) = launch(gui)?;
+    report.op(&mut app, "stats", "", OP_TIMEOUT);
+    std::thread::sleep(wait);
+    let mem = app
+        .memory(MEM_SAMPLES, MEM_EVERY)
+        .ok_or("cannot read the app's memory")?;
+    let stats = report.op(&mut app, "stats", "", OP_TIMEOUT);
+    app.quit();
+
+    let secs = wait.as_secs();
+    report.lines.push(Line::checked(
+        format!("idle RSS ({secs} s)"),
+        mem.rss as f64 / MIB,
+        "MiB",
+        budget::IDLE_RSS_MIB,
+    ));
+    report.lines.push(Line::info(
+        format!("idle private ({secs} s)"),
+        mem.private as f64 / MIB,
+        "MiB",
+    ));
+    report.lines.push(Line::info(
+        "first frame (this launch)",
+        first_frame as f64,
+        "ms",
+    ));
+    if let (Some(frames), Some(max_us)) = (stats.field("frames"), stats.field("frame_max_us")) {
+        report
+            .lines
+            .push(Line::info("frames while idle", frames, "").with_note("cursor blink included"));
+        report.lines.push(Line::info(
+            "longest frame while idle",
+            max_us / 1000.0,
+            "ms",
+        ));
+    }
+    Ok(())
+}
+
+fn startup(gui: &Path, runs: usize, report: &mut Report) -> Result<(), String> {
+    // One uncounted launch warms the OS file cache (Q6: "cold" = new
+    // process, warm file cache, no instance running).
+    let (app, _) = launch(gui)?;
+    app.quit();
+    let mut samples = Vec::with_capacity(runs);
+    for _ in 0..runs {
+        let (app, ms) = launch(gui)?;
+        app.quit();
+        samples.push(ms as f64);
+    }
+    let median = budget::median(&samples).expect("runs > 0");
+    let max = budget::max(&samples).expect("runs > 0");
+    let list: Vec<String> = samples.iter().map(|ms| format!("{ms:.0}")).collect();
+    report
+        .notes
+        .push(format!("{runs} launches (ms): {}", list.join(" ")));
+    report.lines.push(Line::checked(
+        format!("first frame, median of {runs}"),
+        median,
+        "ms",
+        budget::FIRST_FRAME_MS,
+    ));
+    report
+        .lines
+        .push(Line::info(format!("first frame, max of {runs}"), max, "ms"));
+    Ok(())
+}
+
+fn size(release: &Path, report: &mut Report) -> Result<(), String> {
+    let exe = std::env::consts::EXE_SUFFIX;
+    let gui = release.join(format!("kerux-gui{exe}"));
+    let bytes = std::fs::metadata(&gui)
+        .map_err(|err| format!("{}: {err}", gui.display()))?
+        .len();
+    report.lines.push(Line::checked(
+        "GUI binary (release)",
+        bytes as f64 / MIB,
+        "MiB",
+        budget::GUI_BINARY_MIB,
+    ));
+    let cli = release.join(format!("kerux{exe}"));
+    if let Ok(meta) = std::fs::metadata(&cli) {
+        report.lines.push(
+            Line::info("CLI binary (release)", meta.len() as f64 / MIB, "MiB")
+                .with_note("no budget line; skeleton until Phase 1"),
+        );
+    }
+    Ok(())
+}
+
+/// The longest frame of a `stats` reply, as a budget line; skipped when
+/// `gate`, the op that should load the UI, was skipped.
+fn frame_line(metric: &str, stats: &Reply, (gate_op, gate): (&str, &Reply)) -> Line {
+    match (gate, stats.field("frame_max_us")) {
+        (Reply::Ack { .. }, Some(us)) => Line::checked(metric, us / 1000.0, "ms", budget::FRAME_MS),
+        (Reply::Skipped(_), _) => Line::skipped(
+            metric,
+            "ms",
+            budget::FRAME_MS,
+            format!("{gate_op} was skipped"),
+        ),
+        (Reply::Ack { .. }, None) => {
+            Line::skipped(metric, "ms", budget::FRAME_MS, "stats was not answered")
+        }
+    }
+}
+
+fn start_server(report: &mut Report) -> Result<String, String> {
+    let addr = crate::server::spawn(0).map_err(|err| format!("bench-server: {err}"))?;
+    report.notes.push(format!("bench-server: http://{addr}"));
+    Ok(format!("http://{addr}"))
+}
+
+/// Phase 0 milestone 5: `bench:send <url>/hang`, `bench:stats`,
+/// `bench:cancel`, `bench:stats`.
+fn cancel(gui: &Path, report: &mut Report) -> Result<(), String> {
+    let base = start_server(report)?;
+    let (mut app, _) = launch(gui)?;
+    report.op(&mut app, "stats", "", OP_TIMEOUT);
+    let send = report.op(
+        &mut app,
+        "send",
+        &format!("{base}/hang"),
+        NETWORK_OP_TIMEOUT,
+    );
+    if send.is_ack() {
+        // Let the request run for a while before reading the frames.
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    let running = report.op(&mut app, "stats", "", OP_TIMEOUT);
+    let cancel = if send.is_ack() {
+        report.op(&mut app, "cancel", "", OP_TIMEOUT)
+    } else {
+        let skipped = Reply::Skipped(SkipReason::Dependency);
+        report.record("cancel", skipped.clone());
+        skipped
+    };
+    let after = report.op(&mut app, "stats", "", OP_TIMEOUT);
+    app.quit();
+
+    report.lines.push(match cancel.latency() {
+        Some(t) => Line::checked(
+            "cancel shown",
+            t.as_secs_f64() * 1000.0,
+            "ms",
+            budget::CANCEL_ACK_MS,
+        )
+        .with_note("from writing `bench:cancel` to its ack"),
+        None => Line::skipped(
+            "cancel shown",
+            "ms",
+            budget::CANCEL_ACK_MS,
+            "cancel was skipped",
+        ),
+    });
+    report.lines.push(frame_line(
+        "longest frame, request running",
+        &running,
+        ("send", &send),
+    ));
+    report.lines.push(frame_line(
+        "longest frame, after cancel",
+        &after,
+        ("cancel", &cancel),
+    ));
+    Ok(())
+}
+
+/// The large response of Phase 0: 10 MB of JSON.
+const LARGE_JSON_BYTES: usize = 10 * 1024 * 1024;
+
+/// Phase 0 milestone 6: `bench:send <url>/json/10485760`, the `formatted`
+/// ack, memory, `bench:scroll-end`, `bench:stats`.
+fn large_json(gui: &Path, report: &mut Report) -> Result<(), String> {
+    let base = start_server(report)?;
+    let (mut app, _) = launch(gui)?;
+    report.op(&mut app, "stats", "", OP_TIMEOUT);
+    let url = format!("{base}/json/{LARGE_JSON_BYTES}");
+    let sent = Instant::now();
+    let send = report.op(&mut app, "send", &url, NETWORK_OP_TIMEOUT);
+    let formatted = if send.is_ack() {
+        let reply = app.ack_since("formatted", sent, NETWORK_OP_TIMEOUT);
+        report.record("formatted", reply.clone());
+        reply
+    } else {
+        let skipped = Reply::Skipped(SkipReason::Dependency);
+        report.record("formatted", skipped.clone());
+        skipped
+    };
+    let mem = if formatted.is_ack() {
+        app.memory(MEM_SAMPLES, MEM_EVERY)
+    } else {
+        None
+    };
+    let scroll = if formatted.is_ack() {
+        report.op(&mut app, "scroll-end", "", OP_TIMEOUT)
+    } else {
+        let skipped = Reply::Skipped(SkipReason::Dependency);
+        report.record("scroll-end", skipped.clone());
+        skipped
+    };
+    let stats = report.op(&mut app, "stats", "", OP_TIMEOUT);
+    app.quit();
+
+    report.lines.push(match mem {
+        Some(mem) => Line::checked(
+            "RSS, 10 MB JSON shown",
+            mem.rss as f64 / MIB,
+            "MiB",
+            budget::LARGE_JSON_RSS_MIB,
+        )
+        .with_note(format!("private {:.1} MiB", mem.private as f64 / MIB)),
+        None => Line::skipped(
+            "RSS, 10 MB JSON shown",
+            "MiB",
+            budget::LARGE_JSON_RSS_MIB,
+            "the response was not formatted",
+        ),
+    });
+    if let Some(t) = formatted.latency() {
+        report.lines.push(Line::info(
+            "Send to formatted",
+            t.as_secs_f64() * 1000.0,
+            "ms",
+        ));
+    }
+    report.lines.push(frame_line(
+        "longest frame, Send to end of scroll",
+        &stats,
+        ("scroll-end", &scroll),
+    ));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn default_is_idle_with_a_build() {
+        assert_eq!(
+            parse_args(&[]),
+            Ok(Parsed::Run(Options {
+                scenario: Scenario::Idle,
+                build: true,
+                runs: 20,
+                idle: Duration::from_secs(30),
+            }))
+        );
+    }
+
+    #[test]
+    fn parses_options() {
+        let parsed = parse_args(&args(&[
+            "--scenario",
+            "startup",
+            "--no-build",
+            "--runs",
+            "5",
+            "--idle-secs",
+            "3",
+        ]));
+        assert_eq!(
+            parsed,
+            Ok(Parsed::Run(Options {
+                scenario: Scenario::Startup,
+                build: false,
+                runs: 5,
+                idle: Duration::from_secs(3),
+            }))
+        );
+    }
+
+    #[test]
+    fn later_and_unknown_scenarios() {
+        assert_eq!(
+            parse_args(&args(&["--scenario", "typing"])),
+            Ok(Parsed::Later("typing", "Phase 2 milestone 2"))
+        );
+        assert!(parse_args(&args(&["--scenario", "nope"])).is_err());
+        assert!(parse_args(&args(&["--runs", "0"])).is_err());
+        assert!(parse_args(&args(&["--scenario"])).is_err());
+    }
+
+    #[test]
+    fn frame_lines_follow_the_op_they_measure() {
+        let ack = |fields: &[(&str, &str)]| Reply::Ack {
+            fields: fields
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+            latency: Duration::from_millis(1),
+        };
+        let stats = ack(&[("frame_max_us", "20000"), ("frames", "4")]);
+        let skipped = Reply::Skipped(SkipReason::Unknown);
+
+        let line = frame_line("f", &stats, ("send", &ack(&[])));
+        assert_eq!(line.verdict(), budget::Verdict::Over);
+        let line = frame_line("f", &stats, ("cancel", &skipped));
+        assert_eq!(line.verdict(), budget::Verdict::Skipped);
+        assert_eq!(line.note, "cancel was skipped");
+    }
+}
