@@ -1,0 +1,12 @@
+[package]
+name = "kerux-cli"
+description = "Kerux command-line runner"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "kerux"
+path = "src/main.rs"

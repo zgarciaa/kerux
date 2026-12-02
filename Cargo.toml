@@ -1,0 +1,29 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# Workspace crates are added here (`kerux-core = { path = "crates/core" }`)
+# when a crate first uses them: cargo warns on unused path dependencies.
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+debug = false
+# Panics stay `unwind`: a panic inside a request task is caught at the engine
+# boundary and reported instead of closing the window.
+
+# Optimized build with line tables, for profilers.
+[profile.profiling]
+inherits = "release"
+debug = "line-tables-only"
+strip = "none"

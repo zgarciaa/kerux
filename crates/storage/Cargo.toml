@@ -1,0 +1,9 @@
+[package]
+name = "kerux-storage"
+description = "Kerux Storage implementation: collection files, keychain, SQLite history"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+

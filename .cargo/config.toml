@@ -1,0 +1,4 @@
+# No `target-cpu=native`: the binaries are measured in CI and distributed.
+
+[alias]
+xtask = "run --quiet -p xtask --"

@@ -1,0 +1,9 @@
+[package]
+name = "kerux-http"
+description = "Kerux HttpClient implementation (reqwest + rustls on tokio)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+

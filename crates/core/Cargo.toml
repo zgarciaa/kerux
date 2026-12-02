@@ -1,0 +1,8 @@
+[package]
+name = "kerux-core"
+description = "Kerux engine: model, variables, environments, run loop, asserts, view models"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true

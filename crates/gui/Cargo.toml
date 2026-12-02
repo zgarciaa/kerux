@@ -1,0 +1,12 @@
+[package]
+name = "kerux-gui"
+description = "Kerux desktop app (GPUI + gpui-component)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "kerux-gui"
+path = "src/main.rs"
