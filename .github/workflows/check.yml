@@ -1,0 +1,48 @@
+# The checks every OS runs, called from ci.yml and ci-macos.yml.
+name: check
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        required: true
+        type: string
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: check (${{ inputs.os }})
+    runs-on: ${{ inputs.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install GPUI system packages
+        if: runner.os == 'Linux'
+        # From Zed's script/linux, keeping what GPUI needs: no libssl (rustls
+        # only), libgit2, sqlite (bundled), musl or webrtc toolchain.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang cmake lld pkg-config \
+            libasound2-dev libfontconfig-dev libglib2.0-dev libvulkan1 \
+            libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libzstd-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: fmt
+        run: cargo fmt --all --check
+
+      - name: clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: test
+        run: cargo test --workspace --locked
+
+      - name: arch-check
+        run: cargo xtask arch-check

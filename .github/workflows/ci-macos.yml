@@ -1,0 +1,20 @@
+# macOS runs apart from CI so that it never blocks it: hosted macOS runners
+# can go unassigned for lack of capacity (the job is then cancelled), and
+# while the repo is private their minutes count 10x. It runs on pushes to
+# main and by hand, not on pull requests (Q19).
+name: CI macOS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+    with:
+      os: macos-latest
