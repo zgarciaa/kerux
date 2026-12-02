@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # No nightly schedule while the repo is private: a daily macOS run alone
+  # would use over half of the free plan's 2,000 minutes a month.
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # While the repo is private, macOS minutes count 10x: macOS runs on
+        # pushes to main and manual runs, not on pull requests (Q19).
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["windows-latest", "ubuntu-latest"]') || fromJSON('["windows-latest", "ubuntu-latest", "macos-latest"]') }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install GPUI system packages
+        if: runner.os == 'Linux'
+        # From Zed's script/linux, keeping what GPUI needs: no libssl (rustls
+        # only), libgit2, sqlite (bundled), musl or webrtc toolchain.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang cmake lld pkg-config \
+            libasound2-dev libfontconfig-dev libglib2.0-dev libvulkan1 \
+            libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libzstd-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: fmt
+        run: cargo fmt --all --check
+
+      - name: clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: test
+        run: cargo test --workspace --locked
+
+      - name: arch-check
+        run: cargo xtask arch-check
+
+  deny:
+    # cargo-deny checks every target from one host, so a single Linux run
+    # covers Windows and macOS dependencies too.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
