@@ -14,7 +14,9 @@ one; follow its *Proposed* line and say so, or ask.
 Status: Phase 0 in progress. Milestone 2 (workspace, licenses, CI) done
 2026-12-02, macOS CI pending. Milestone 3 (GPUI window) done 2026-12-02:
 `kerux-gui` opens the Phase 0 window; the other crates are still empty
-skeletons.
+skeletons. Milestone 4 (measurement) done 2026-12-02: `cargo xtask
+perf-bench` and `bench-server` work; the empty window's baseline is over the
+idle budget on every platform (see `docs/phase-0/m04-measurement.md`).
 
 ## Hard rules
 
@@ -22,7 +24,7 @@ skeletons.
   ≤ 150 MB with a 10 MB JSON response, < 300 ms to a usable window, < 16 ms
   key → frame, < 40 MB binary, < 5 ms per request over curl. Any change that
   can affect them is checked with the `perf-bench` skill before it is
-  committed (once Phase 0 milestone 4 lands).
+  committed.
 - **One engine.** All logic lives in `crates/core`; `gui` and `cli` are thin.
   `core` depends on no implementation crate (`http`, `storage`, `script`,
   `import`) and no UI crate; `cargo xtask arch-check` enforces it.
@@ -73,6 +75,7 @@ cargo run -p kerux-gui                       # [P0 m3]
 cargo xtask perf-bench                       # [P0 m4] idle RSS vs budget
 cargo xtask perf-bench --scenario startup    # [P0 m4] 20 launches, median / max
 cargo xtask perf-bench --scenario size       # [P0 m4] release binary size
+cargo xtask bench-server --port 8787         # [P0 m4] local server: /hang, /json/<bytes>, /echo
 cargo xtask perf-bench --scenario cancel     # [P0 m5]
 cargo xtask perf-bench --scenario large-json # [P0 m6] 10 MB JSON
 cargo xtask perf-bench --scenario cli-overhead   # [P1 m2] vs curl

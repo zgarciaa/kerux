@@ -161,11 +161,34 @@ builds in milestone 4.
   Every WSLg number in milestone 4 is therefore with software rendering,
   which also explains the higher RSS (Q4).
 
+## Frame timing
+
+Learned in milestone 4, for the bench mode (`crates/gui/src/bench.rs`).
+
+- A frame is `Window::draw` (render the roots, layout, prepaint, paint,
+  then focus bookkeeping) followed by `Window::present`, both inside one
+  `handle.update(..)` in the platform's request-frame callback. GPUI times
+  it only with `ZED_MEASUREMENTS=1` (an `eprintln!` per frame) or behind the
+  `profiler` feature (`frame_duration_snapshot()`); neither fits a release
+  measurement.
+- No public hook runs at the start or end of every frame.
+  `Window::on_next_frame` runs before the next draw, but registering one
+  every frame keeps the window drawing forever (it counts as frame demand).
+- What works: a view's `render` runs at the start of every draw (nothing in
+  Kerux uses `.cached()`, so `Root` renders its child every frame), and a
+  `deferred(canvas(..)).priority(usize::MAX)` paints after everything else,
+  overlays included. A zero-size, absolutely positioned canvas does not
+  change the layout.
+- Effects queued during paint (`cx.defer`) run when that `update` ends,
+  that is after the present: the hook used for `first_frame_ms`.
+- With nothing happening, the window still draws about twice a second: the
+  URL input's cursor blinks (26 frames in 30 s on Windows, 63 on WSLg).
+
 ## For later milestones
 
-- **Milestone 4:** the WSLg GPU path is lavapipe (above). Measuring the
-  hardware path would need a Mesa build with `dzn`; whether to try is a
-  milestone 4 decision.
+- **Milestone 4 (done):** the WSLg GPU path is lavapipe (above). Measuring
+  the hardware path would need a Mesa build with `dzn`; not tried, left for
+  the owner or the gate round.
 - **Milestone 5:** Zed's `gpui_tokio` is not among the published `gpui-pre`
   crates, so it is not available at this pin; the async bridge will most
   likely be the channel bridge.
