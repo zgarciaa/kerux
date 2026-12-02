@@ -12,7 +12,7 @@ milestones it cites, not the whole phase. Unsettled points are in
 one; follow its *Proposed* line and say so, or ask.
 
 Status: Phase 0 in progress. Milestone 2 (workspace, licenses, CI) done
-locally 2026-12-02; the crates are still empty skeletons.
+2026-12-02, macOS CI pending; the crates are still empty skeletons.
 
 ## Hard rules
 

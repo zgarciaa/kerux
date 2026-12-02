@@ -1,6 +1,6 @@
 # Phase 0, milestone 2 — Workspace, licenses and CI
 
-[Phase 0](README.md) · Done locally 2026-12-02 · Labels: `area:core`
+[Phase 0](README.md) · Done 2026-12-02 (macOS pending) · Labels: `area:core`
 `area:cli` `area:gui` `area:http` `area:storage` `area:import`
 
 ## Goal
@@ -42,7 +42,8 @@ licenses, a README, and CI on Windows, Linux and macOS. Done when:
   `Swatinem/rust-cache`. The Ubuntu job installs GPUI's system packages
   (taken from Zed's `script/linux`). While the repo is private, macOS
   minutes cost 10×: run macOS on pushes to `main` and on manual runs, not on
-  every PR, and no nightly schedule (changed 2026-12-02, see *Results*).
+  every PR, in its own workflow so it never blocks CI, and no nightly
+  schedule (changed 2026-12-02, see *Results*).
   The repo stays private until Gate 1 and goes public before v0.1, when
   every job runs on every PR ([Q19](../open-questions.md#q19)).
 - CI needs the GitHub repo; until it exists the jobs are run locally on
@@ -52,9 +53,19 @@ licenses, a README, and CI on Windows, Linux and macOS. Done when:
 
 ## Results
 
-Done locally on 2026-12-02, in one session. The repo exists (private,
-`zgarciaa/kerux`); the GitHub runners, macOS included, are pending the first
-push, which waits until the account is confirmed to have Actions minutes.
+Done on 2026-12-02, in one session, except for macOS: CI is green on the
+GitHub runners for Windows, Ubuntu and `deny`, but the macOS job has not run
+yet (see below).
+
+**First CI run** ([46913929910](https://github.com/zgarciaa/kerux/actions/runs/46913929910),
+push of `5fe82d4`): `check (windows-latest)` 48 s, `check (ubuntu-latest)`
+48 s, `deny` 34 s, all green. `check (macos-latest)` was cancelled twice
+(the run and one re-run) after 15 minutes in the queue with "The job was not
+acquired by Runner of type hosted even after multiple attempts" and GitHub's
+note on capacity constraints for macOS arm64 runners; it never started. The
+Actions minutes were checked first: the account is on the free plan (2,000
+minutes a month), December had used none, and November's 2,144 Linux minutes
+came from other repos.
 
 **Checked**, on Windows 11 (Rust 1.100.0) and WSL Ubuntu (Rust 1.100.1,
 gcc 15.2): `cargo build --workspace` with no warnings, `cargo fmt --all
@@ -97,13 +108,18 @@ or the resolve graph.
 - CI runs one job per OS with fmt, clippy, test and arch-check as steps, so
   the cache is restored once instead of five times. `deny` is a single Linux
   job: `cargo-deny-action` is a Linux container, and cargo-deny checks every
-  target from one host. macOS runs only on pushes to `main` and manual
-  runs (Q19).
-- No nightly schedule while the repo is private (owner, 2026-12-02). The free plan's Actions minutes are limited, and a nightly run of every
-  job would cost about 40 billed minutes a day (macOS at 10×, Windows at
-  2×; an estimate before the first real run), over half of the free plan's
-  2,000 a month even when nothing changed. Reconsider when the repo goes
-  public (Q19).
+  target from one host. The steps live in a reusable workflow
+  (`check.yml`) called by `ci.yml` (Windows and Ubuntu) and `ci-macos.yml`.
+- macOS is a separate workflow, `CI macOS`, on pushes to `main` and manual
+  runs only (owner, 2026-12-02). After the two runs that got no runner, it
+  must not block CI: `continue-on-error` is not enough, because a job that
+  never gets a runner ends cancelled and still marks the run as failed. The
+  m02 criterion for macOS stays open until `CI macOS` passes once.
+- No nightly schedule while the repo is private (owner, 2026-12-02): the free plan's Actions minutes are limited. With empty crates every
+  job takes under a minute, so a push to `main` costs about 14 billed
+  minutes (Windows 1 min at 2×, two Linux jobs, macOS 1 min at 10×); a
+  nightly run would add some 420 a month for no change. Reconsider when the
+  repo goes public (Q19).
 - `deny.toml` bans `native-tls` besides `openssl` and `openssl-sys`
   ("rustls only"). `allow-git` is empty; GPUI's repo goes there in
   milestone 3.
