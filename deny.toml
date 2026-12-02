@@ -1,0 +1,52 @@
+# cargo-deny: licenses, bans, advisories and sources (`cargo deny check`).
+
+[graph]
+# Check every target and feature, so a dependency pulled in on one OS only
+# (or behind a feature) is still checked.
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+# Compatible with distributing Kerux under MIT OR Apache-2.0.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.93
+unused-allowed-license = "allow"
+
+[licenses.private]
+# Workspace crates are `publish = false`; their license is set in Cargo.toml.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+    # rustls only: no OpenSSL anywhere in the tree (CLAUDE.md hard rule).
+    { name = "openssl-sys", reason = "rustls only, no OpenSSL" },
+    { name = "openssl", reason = "rustls only, no OpenSSL" },
+    { name = "native-tls", reason = "rustls only, no platform TLS" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# GPUI and gpui-component come from git at pinned revs (Phase 0, milestone 3).
+allow-git = []
