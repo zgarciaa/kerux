@@ -43,7 +43,8 @@ licenses, a README, and CI on Windows, Linux and macOS. Done when:
   (taken from Zed's `script/linux`). While the repo is private, macOS
   minutes cost 10×: run macOS on pushes to `main` and on manual runs, not on
   every PR, in its own workflow so it never blocks CI, and no nightly
-  schedule (changed 2026-12-02, see *Results*).
+  schedule (changed 2026-12-02, see *Results*; manual runs only since
+  milestone 3).
   The repo stays private until Gate 1 and goes public before v0.1, when
   every job runs on every PR ([Q19](../open-questions.md#q19)).
 - CI needs the GitHub repo; until it exists the jobs are run locally on
@@ -115,14 +116,17 @@ or the resolve graph.
   must not block CI: `continue-on-error` is not enough, because a job that
   never gets a runner ends cancelled and still marks the run as failed. The
   m02 criterion for macOS stays open until `CI macOS` passes once.
+  Changed in [milestone 3](m03-window.md) (owner, 2026-12-02): with GPUI in
+  the build a run costs far more, so `CI macOS` runs by hand only; it is
+  started once to close this criterion and again before Gate 1.
 - No nightly schedule while the repo is private (owner, 2026-12-02): the free plan's Actions minutes are limited. With empty crates every
   job takes under a minute, so a push to `main` costs about 14 billed
   minutes (Windows 1 min at 2×, two Linux jobs, macOS 1 min at 10×); a
   nightly run would add some 420 a month for no change. Reconsider when the
   repo goes public (Q19).
 - `deny.toml` bans `native-tls` besides `openssl` and `openssl-sys`
-  ("rustls only"). `allow-git` is empty; GPUI's repo goes there in
-  milestone 3.
+  ("rustls only"). `allow-git` is empty; GPUI's repo was to go there in
+  milestone 3, which took GPUI from crates.io instead, so it stays empty.
 - The GPUI system packages in the Ubuntu job come from Zed's `script/linux`,
   without what only Zed needs (libssl, libgit2, sqlite, libva, musl,
   webrtc's toolchain). They are untested until GPUI enters the tree in

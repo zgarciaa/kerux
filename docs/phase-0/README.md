@@ -36,7 +36,7 @@ Out of scope: collections in the UI, environments, auth, storage, the CLI.
 |---|---|---|---|---|
 | 1 | Phase 0 design (these documents) | S | docs | Proposed 2026-12-01 |
 | 2 | [Workspace, licenses and CI](m02-workspace-ci.md) | M | all | Done 2026-12-02 (macOS CI pending) |
-| 3 | [GPUI window](m03-window.md) | M | gui | Proposed |
+| 3 | [GPUI window](m03-window.md) | M | gui | Done 2026-12-02 |
 | 4 | [Measurement first](m04-measurement.md) | M | xtask | Proposed |
 | 5 | [Async bridge and cancellation](m05-async-bridge.md) | M | core, http, gui | Proposed |
 | 6 | [Large response viewer](m06-large-response.md) | M | core, gui | Proposed |

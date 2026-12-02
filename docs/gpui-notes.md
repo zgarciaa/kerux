@@ -1,0 +1,178 @@
+# GPUI notes
+
+What was learned using GPUI and gpui-component in Kerux: setup, the pinned
+versions, the models that are not obvious from the API, and anything that took
+more than an hour. Each version bump is its own commit and adds a section
+under *Bumps*.
+
+## Pinned versions
+
+| Crate | Version | Source |
+|---|---|---|
+| `gpui-kit` | `=0.12.0` (2026-11-30) | crates.io |
+| `gpui-component`, `gpui-base`, `gpui-kit-assets` | `0.12.0` | crates.io, through `gpui-kit` |
+| `gpui-pre` (GPUI) | `=0.3.15` (2026-11-30) | crates.io, through `gpui-kit`; snapshot of `zed@a36d485` |
+
+Pinned since Phase 0 milestone 3 (2026-12-02). `Cargo.toml` names only
+`gpui-kit`, with an exact `=` version; `gpui-kit` pins its `gpui-pre`
+snapshot with `=`, and `Cargo.lock` (committed) fixes everything else.
+
+### Why crates.io and not git revs
+
+The roadmap planned GPUI and gpui-component from git at exact revs. By
+December 2026 upstream no longer works that way:
+
+- gpui-component lives in the **GPUI Kit** repo (`longbridge/gpui-kit`,
+  formerly `longbridge/gpui-component`) and is published weekly to crates.io.
+- It does not take GPUI from Zed's git. It depends on `gpui-pre`, weekly
+  crates.io snapshots of Zed's GPUI crates (`gpui-pre`, `gpui-pre-platform`,
+  `gpui-pre-windows`, …) published by gpui-component's maintainer, each
+  pinned with `=` by the matching gpui-kit release.
+- Zed's own `gpui` crate on crates.io stopped at 0.2.2 (October 2025). A
+  `gpui` from Zed's git would be a second, incompatible GPUI next to the one
+  gpui-component uses.
+
+So the pin is an exact crates.io version (owner's decision, 2026-12-02):
+`gpui-kit = "=0.12.0"`. It keeps what the git rev was for: a reproducible
+build, and a bump that is a deliberate commit. `deny.toml`'s `allow-git`
+stays empty. Note that `gpui-pre` is republished by one person, not by Zed;
+its description names the Zed commit it was cut from.
+
+`gpui-kit` also offers **GPUI Fast** (`longbridge/gpui-fast`), Longbridge's
+own GPUI fork, behind a feature. Kerux uses the default backend, upstream
+GPUI through `gpui-pre`; GPUI Fast is not in the build.
+
+### Features
+
+`gpui-kit` with `default-features = false` and `gpui-pre`, `component`,
+`assets`, `x11`: the defaults minus `web-threads`, which only matters for
+wasm32. Wayland is always on in GPUI's Linux platform; `x11` adds the X11
+backend. `kerux-gui`'s dev-dependency adds `test-support`.
+
+## Setup
+
+- `kerux-gui` depends on `gpui-kit` only. Everything is under one path:
+  GPUI is `gpui_kit::*` (re-exported), components are
+  `gpui_kit::component::*`, icons are `gpui_kit::assets::Assets`.
+- Start-up: `gpui_kit::application().with_assets(Assets).run(|cx| ...)`,
+  then `gpui_kit::init(cx)` before anything else (Kerux wraps it in
+  `kerux_gui::init`, which also binds keys), then
+  `gpui_kit::open_window(options, cx, |window, cx| view)`. `open_window`
+  wraps the view in a `Root` itself, so the builder returns the content view,
+  not a `Root`. Without `with_assets` the icons render blank.
+- GPUI does not quit when the last window closes on Windows and Linux;
+  `cx.on_window_closed` quits when `cx.windows()` is empty.
+- Release builds on Windows set `windows_subsystem = "windows"` so no console
+  opens behind the window.
+- MSRV: GPUI's tree needs Rust 1.92 (`oo7` 0.6; `notify` 9 needs 1.91), so
+  the workspace `rust-version` went from 1.85 to 1.92.
+- The dependency tree: about 850 packages in `Cargo.lock` across all targets,
+  about 364 normal dependencies on Windows and 505 on Linux. No OpenSSL:
+  GPUI's HTTP client is not in the build.
+- `cargo deny` needed `0BSD` (`enum-iterator`), `CC0-1.0` (`notify`,
+  `tiny-keccak`) and MPL-2.0 for three crates by name (`cbindgen`, `dwrote`,
+  `option-ext`). With MSRV 1.85 the resolver had picked old `time` and
+  `zbus_xml` with open advisories; after raising `rust-version` they were
+  updated (`cargo update -p time -p zbus_xml -p pin-project-lite`).
+
+## Actions and focus
+
+- Actions come from `actions!(kerux, [Send])`: unit structs, so the keymap
+  and the command palette can name them. The view handles one with
+  `.on_action(cx.listener(Self::on_send))` on an element that has a
+  `key_context` and `track_focus`.
+- An action dispatched with `window.dispatch_action` starts at the focused
+  element and bubbles up. With nothing focused it starts at the window root
+  and never reaches the view's handler. A button that sends must not rely on
+  focus: Kerux calls `focus_handle.dispatch_action(&Send, window, cx)` on the
+  view's own focus handle, which dispatches on that element's node.
+- That call runs the handler synchronously. From inside an update of the same
+  view (an `InputEvent` subscription, a `cx.listener`) it would update the
+  view twice; it is wrapped in `window.defer`.
+- `KeyBinding::new` parses keystrokes with explicit modifiers only; the
+  `secondary-` alias (cmd on macOS, ctrl elsewhere) is resolved only by
+  `KeyBinding::load`. Kerux picks `cmd-enter` or `ctrl-enter` with
+  `cfg!(target_os = "macos")`.
+- gpui-component's `InputState` emits `InputEvent::PressEnter { secondary,
+  shift }`. Ctrl-Enter inside the URL input emits `PressEnter { secondary:
+  true }` *and* matches the `Send` key binding, so the subscription only
+  sends on a plain Enter; otherwise Send fires twice.
+- `InputState::focus(window, cx)` focuses an input; the URL input gets focus
+  when the view opens.
+
+## Tests
+
+- `#[gpui_kit::test]` with a `TestAppContext`; `cx.add_window_view` returns a
+  `VisualTestContext` for a window whose root is
+  `gpui_kit::component::Root::new(view, window, cx)`.
+- `cx.simulate_input("...")` types into the focused element;
+  `cx.simulate_keystrokes("enter")` presses keys.
+- To click an element: mark it with `.debug_selector(|| "send-button".into())`
+  and read its bounds with `cx.debug_bounds("send-button")` after a draw,
+  then `cx.simulate_click(bounds.center(), Modifiers::default())`.
+  Debug selectors are only recorded with `debug_assertions`, so these tests
+  do not work in release.
+- Events from the view (`cx.emit(SendRequested { .. })`) are observed with
+  `cx.subscribe(&view, ...)` collecting into an `Rc<RefCell<Vec<_>>>`;
+  `cx.run_until_parked()` flushes deferred work.
+- `SelectState::set_selected_index(Some(IndexPath::default().row(n)), ..)`
+  sets the method selector from a test.
+- The test platform needs no display: the GPUI tests run headless on every
+  CI runner.
+
+## Building
+
+- The first debug build of the GUI on Windows took about 13 minutes (8
+  threads, 16 GB). Linking the test binaries in parallel ran the machine out
+  of memory (`rustc-LLVM ERROR: out of memory`, and a confusing
+  `found staticlib rust_i18n_macro` error from the half-written output);
+  `-j 4` builds fine.
+- WSL: build with `CARGO_TARGET_DIR` in the Linux home
+  (`~/.cache/kerux-target`) so Windows and Linux builds do not share
+  `target/`. System packages: those of CI's Ubuntu job (from Zed's
+  `script/linux`). From the repo on `/mnt/c`, with 7 GB and `-j 4`: about
+  15 minutes for the first debug build, 13 more for the test build.
+
+## Platforms
+
+Debug builds, 2026-12-02. Memory figures are not measurements (debug build,
+read once a few seconds after start); the budget is measured on release
+builds in milestone 4.
+
+- **Windows 11**: the window opens with the default light theme and the
+  system title bar (`TitlebarOptions` with a title). About 100 MB working
+  set.
+- **WSLg, Wayland** (`WAYLAND_DISPLAY=wayland-0`): the window opens and
+  renders, but has **no title bar**: WSLg's compositor offers no server-side
+  decorations and GPUI draws none of its own, so the window cannot be moved
+  or closed with the mouse. Phase 2 needs client-side decorations
+  (gpui-component has a `TitleBar`). About 240 MB RSS.
+- **WSLg, X11** (`WAYLAND_DISPLAY` unset): opens with the X server's title
+  bar. About 225 MB RSS.
+- **GPU path on WSLg: software.** GPUI renders through wgpu (Vulkan and GL
+  backends on Linux; it logs the adapter it picks with `log::info!`, which
+  Kerux does not print yet: there is no logger). Read from
+  `/proc/<pid>/maps` instead: the process maps `libvulkan_lvp.so`
+  (**lavapipe**, Mesa's CPU Vulkan driver) and no `dzn` or `d3d12` driver.
+  Ubuntu's `mesa-vulkan-drivers` here ships no `dzn` ICD
+  (`/usr/share/vulkan/icd.d` has asahi, gfxstream, intel, intel_hasvk, lvp,
+  nouveau, radeon, virtio), and the GL path fails (`MESA: error: ZINK:
+  failed to choose pdev`; on X11 `DRI3 error: Could not get DRI3 device`).
+  Every WSLg number in milestone 4 is therefore with software rendering,
+  which also explains the higher RSS (Q4).
+
+## For later milestones
+
+- **Milestone 4:** the WSLg GPU path is lavapipe (above). Measuring the
+  hardware path would need a Mesa build with `dzn`; whether to try is a
+  milestone 4 decision.
+- **Milestone 5:** Zed's `gpui_tokio` is not among the published `gpui-pre`
+  crates, so it is not available at this pin; the async bridge will most
+  likely be the channel bridge.
+- **Logging:** GPUI reports useful facts (the GPU adapter, device loss)
+  through the `log` crate. Printing them needs a logger, which is a new
+  dependency to decide on.
+
+## Bumps
+
+None yet.
