@@ -14,5 +14,16 @@ path = "src/main.rs"
 [dependencies]
 gpui-kit.workspace = true
 
+# Bench mode only (`KERUX_BENCH=1`): the process start time.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

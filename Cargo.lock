@@ -3995,6 +3995,8 @@ name = "kerux-gui"
 version = "0.0.0"
 dependencies = [
  "gpui-kit",
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

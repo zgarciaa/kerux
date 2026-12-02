@@ -6,13 +6,14 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     select::{Select, SelectState},
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
     Subscription, Window, div,
 };
 
-use crate::Send;
+use crate::{Send, bench};
 
 /// Key context of the request view, for key bindings.
 pub(crate) const KEY_CONTEXT: &str = "RequestView";
@@ -106,6 +107,7 @@ impl Focusable for RequestView {
 
 impl Render for RequestView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        bench::frame_begin();
         let theme = cx.theme();
         let send = Button::new("send").primary().label("Send").on_click({
             let focus_handle = self.focus_handle.clone();
@@ -151,6 +153,9 @@ impl Render for RequestView {
             .text_color(theme.foreground)
             .child(bar)
             .child(response)
+            .when(bench::enabled(), |this| {
+                this.child(bench::frame_end(self.url.focus_handle(cx)))
+            })
     }
 }
 

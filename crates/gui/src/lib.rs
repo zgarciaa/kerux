@@ -5,6 +5,7 @@
 //! What stays is the shape: actions declared with `actions!`, so the keymap
 //! and the command palette reuse them.
 
+pub mod bench;
 mod request_view;
 
 pub use request_view::{METHODS, RequestView, SendRequested};
@@ -43,6 +44,7 @@ pub fn init(cx: &mut App) {
 
 /// Runs the app: one window with a request view. Returns when the app quits.
 pub fn run() {
+    bench::mark_main_start();
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx| {
@@ -72,5 +74,8 @@ pub fn run() {
             })
             .expect("failed to open the main window");
             cx.activate(true);
+            if bench::enabled() {
+                bench::start(cx);
+            }
         });
 }
