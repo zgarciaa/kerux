@@ -1,7 +1,7 @@
 # Phase 0, milestone 2 — Workspace, licenses and CI
 
-[Phase 0](README.md) · Proposed · Labels: `area:core` `area:cli` `area:gui`
-`area:http` `area:storage` `area:import`
+[Phase 0](README.md) · Done locally 2026-12-02 · Labels: `area:core`
+`area:cli` `area:gui` `area:http` `area:storage` `area:import`
 
 ## Goal
 
@@ -41,8 +41,9 @@ licenses, a README, and CI on Windows, Linux and macOS. Done when:
   `macos-latest`; jobs fmt, clippy, test, deny, arch-check;
   `Swatinem/rust-cache`. The Ubuntu job installs GPUI's system packages
   (taken from Zed's `script/linux`). While the repo is private, macOS
-  minutes cost 10×: run macOS on pushes to `main` and nightly, not on every
-  PR. The repo stays private until Gate 1 and goes public before v0.1, when
+  minutes cost 10×: run macOS on pushes to `main` and on manual runs, not on
+  every PR, and no nightly schedule (changed 2026-12-02, see *Results*).
+  The repo stays private until Gate 1 and goes public before v0.1, when
   every job runs on every PR ([Q19](../open-questions.md#q19)).
 - CI needs the GitHub repo; until it exists the jobs are run locally on
   Windows and in WSL. Creating the repo is a separate decision.
@@ -51,4 +52,68 @@ licenses, a README, and CI on Windows, Linux and macOS. Done when:
 
 ## Results
 
-_Pending._
+Done locally on 2026-12-02, in one session. The repo exists (private,
+`zgarciaa/kerux`); the GitHub runners, macOS included, are pending the first
+push, which waits until the account is confirmed to have Actions minutes.
+
+**Checked**, on Windows 11 (Rust 1.100.0) and WSL Ubuntu (Rust 1.100.1,
+gcc 15.2): `cargo build --workspace` with no warnings, `cargo fmt --all
+--check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+`cargo test --workspace --locked` (10 tests, all in `xtask`), `cargo xtask
+arch-check` and `cargo deny check` all pass. The `release` and `profiling`
+profiles build; the stub binaries are 112 KB.
+
+**The failure cases**, run on a scratch copy of the workspace with
+`openssl-sys` and `tokio` added to `kerux-core`:
+
+```
+arch-check: kerux-core -> tokio: kerux-core must not depend on a kerux-* crate or a UI/implementation crate
+arch-check: 1 violation(s)                                      (exit 1)
+error[banned]: crate 'openssl-sys = 0.9.118' is explicitly banned  (exit 2)
+```
+
+The unit tests in `xtask/src/arch.rs` cover `kerux-core` → `reqwest`,
+`gpui`, every banned crate, a `kerux-*` crate, a transitive chain
+(`kerux-core -> some-helper -> tokio`), two implementation crates that depend
+on each other, dev-dependencies (allowed), and metadata missing `kerux-core`
+or the resolve graph.
+
+**Decisions and deviations from the design:**
+
+- `xtask` depends on `serde_json` to read `cargo metadata`. The owner
+  approved it on 2026-12-02 over `cargo_metadata` (more crates) and parsing
+  `cargo tree` text. It is the only external crate in the workspace.
+- `arch-check` checks more than the design asks: it walks `kerux-core`'s
+  normal dependencies transitively, across all platforms and with resolved
+  features, and reports each forbidden crate through its shortest chain.
+  Dev-dependencies are not checked. For implementation crates it checks
+  direct edges to any `kerux-*` crate other than `kerux-core`.
+- The crates have no path dependencies on one another yet. Cargo 1.100
+  warns about unused dependencies and unused workspace dependencies, so each
+  edge (`http` → `core`, `gui` → `http`, …) and its
+  `[workspace.dependencies]` entry is added with the first code that uses
+  it, starting in milestone 5. Until then the rule on real edges is covered
+  by the unit tests, which model the full layout.
+- CI runs one job per OS with fmt, clippy, test and arch-check as steps, so
+  the cache is restored once instead of five times. `deny` is a single Linux
+  job: `cargo-deny-action` is a Linux container, and cargo-deny checks every
+  target from one host. macOS runs only on pushes to `main` and manual
+  runs (Q19).
+- No nightly schedule while the repo is private (owner, 2026-12-02). The free plan's Actions minutes are limited, and a nightly run of every
+  job would cost about 40 billed minutes a day (macOS at 10×, Windows at
+  2×; an estimate before the first real run), over half of the free plan's
+  2,000 a month even when nothing changed. Reconsider when the repo goes
+  public (Q19).
+- `deny.toml` bans `native-tls` besides `openssl` and `openssl-sys`
+  ("rustls only"). `allow-git` is empty; GPUI's repo goes there in
+  milestone 3.
+- The GPUI system packages in the Ubuntu job come from Zed's `script/linux`,
+  without what only Zed needs (libssl, libgit2, sqlite, libva, musl,
+  webrtc's toolchain). They are untested until GPUI enters the tree in
+  milestone 3.
+- Workspace version `0.0.0` (there are no releases before v0.1, Q18);
+  `rust-version = "1.85"`, the first release with edition 2024. The license
+  holder is "The Kerux contributors"; `LICENSE-APACHE` is the text from
+  apache.org.
+- Tooling installed for this milestone: cargo-deny 0.22.2 on Windows and in
+  WSL; rustup, `build-essential` and `pkg-config` in WSL Ubuntu.

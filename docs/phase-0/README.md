@@ -35,7 +35,7 @@ Out of scope: collections in the UI, environments, auth, storage, the CLI.
 | # | Milestone | Size | Area | Status |
 |---|---|---|---|---|
 | 1 | Phase 0 design (these documents) | S | docs | Proposed 2026-12-01 |
-| 2 | [Workspace, licenses and CI](m02-workspace-ci.md) | M | all | Proposed |
+| 2 | [Workspace, licenses and CI](m02-workspace-ci.md) | M | all | Done locally 2026-12-02 (GitHub runners pending) |
 | 3 | [GPUI window](m03-window.md) | M | gui | Proposed |
 | 4 | [Measurement first](m04-measurement.md) | M | xtask | Proposed |
 | 5 | [Async bridge and cancellation](m05-async-bridge.md) | M | core, http, gui | Proposed |

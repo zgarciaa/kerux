@@ -143,6 +143,6 @@ marketplace. "No" is written down here when a request comes in.
 
 ## Status
 
-### Phase 0 — proposed (2026-12-01)
+### Phase 0 — in progress (since 2026-12-02)
 
 Design and milestones: [phase-0/](phase-0/README.md).
