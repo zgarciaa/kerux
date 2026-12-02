@@ -1,0 +1,91 @@
+# Kerux
+
+Open-source desktop HTTP client in Rust: native GPU UI with
+GPUI + gpui-component, no webview, collections as plain files in Git, and a
+CLI that runs the same collections in CI.
+Roadmap, budget, decisions and architecture: [docs/ROADMAP.md](docs/ROADMAP.md).
+Each phase is a folder, `docs/phase-N/`: a `README.md` (scope, milestone index,
+budget, gate) and one `mNN-<name>.md` per milestone with its goal, design and
+results. Implementing a milestone needs the README, its file and the earlier
+milestones it cites, not the whole phase. Unsettled points are in
+[docs/open-questions.md](docs/open-questions.md): do not invent an answer to
+one; follow its *Proposed* line and say so, or ask.
+
+Status: Phase 0 proposed (2026-12-01). No code yet.
+
+## Hard rules
+
+- **The budget is a requirement.** ≤ 60 MB RSS idle with a collection open,
+  ≤ 150 MB with a 10 MB JSON response, < 300 ms to a usable window, < 16 ms
+  key → frame, < 40 MB binary, < 5 ms per request over curl. Any change that
+  can affect them is checked with the `perf-bench` skill before it is
+  committed (once Phase 0 milestone 4 lands).
+- **One engine.** All logic lives in `crates/core`; `gui` and `cli` are thin.
+  `core` depends on no implementation crate (`http`, `storage`, `script`,
+  `import`) and no UI crate; `cargo xtask arch-check` enforces it.
+- **The UI thread never blocks.** Network, scripts, parsing, file and SQLite
+  I/O run on the engine thread or GPUI's background executor.
+- **Large responses are virtualized.** Never lay out a whole response.
+- **Secrets never touch collection files, logs or history.** Keychain via
+  `keyring`; files hold references; history stores `***`.
+- **Local-first.** No accounts, no telemetry, no network calls of our own.
+- **GPUI and gpui-component are pinned to exact git revs.** Changing the rev
+  is its own commit with notes in `docs/gpui-notes.md`.
+- **Ask before adding a dependency.** No OpenSSL (rustls only).
+- **All code comments, docs and identifiers in English.**
+- **Conventional Commits** (`feat(core): ...`, `fix(http): ...`,
+  `perf(gui): ...`, `docs: ...`, `chore: ...`, `test(storage): ...`), one
+  logical change per commit, scope = crate name without the `kerux-`
+  prefix.
+
+## Layout (planned, Phase 0 milestone 2)
+
+| Path | Package | Purpose |
+|---|---|---|
+| `crates/core` | `kerux-core` | model, variables, environments, run loop, asserts, view models; `HttpClient`, `ScriptEngine`, `Storage` traits |
+| `crates/http` | `kerux-http` | `HttpClient` with reqwest + rustls on tokio |
+| `crates/script` | `kerux-script` | `ScriptEngine` with rquickjs, Boa behind a feature (Phase 3) |
+| `crates/storage` | `kerux-storage` | collection files, keychain, SQLite history |
+| `crates/import` | `kerux-import` | Postman v2.1, cURL import; cURL export |
+| `crates/cli` | `kerux-cli` (bin `kerux`) | CLI binary (clap) |
+| `crates/gui` | `kerux-gui` (bin `kerux-gui`) | desktop binary (GPUI + gpui-component) |
+| `xtask` | `xtask` | `perf-bench`, `arch-check`, `bench-server`, fixture generators |
+| `examples/` | | collections that follow the format spec; the tests' fixtures |
+
+## Commands (planned; each lands with the milestone in brackets)
+
+Windows: Rust is installed via rustup in the user profile; if `cargo` is not
+on PATH in a fresh shell, prepend `$env:USERPROFILE\.cargo\bin`. Linux runs
+are done in WSL Ubuntu (WSLg).
+
+```powershell
+cargo build                                  # [P0 m2]
+cargo test --workspace                       # [P0 m2]
+cargo clippy --workspace --all-targets -- -D warnings   # [P0 m2]
+cargo deny check                             # [P0 m2] licenses, bans (OpenSSL), advisories
+cargo xtask arch-check                       # [P0 m2] core's dependency rule
+cargo run -p kerux-gui                       # [P0 m3]
+cargo xtask perf-bench                       # [P0 m4] idle RSS vs budget
+cargo xtask perf-bench --scenario startup    # [P0 m4] 20 launches, median / max
+cargo xtask perf-bench --scenario size       # [P0 m4] release binary size
+cargo xtask perf-bench --scenario cancel     # [P0 m5]
+cargo xtask perf-bench --scenario large-json # [P0 m6] 10 MB JSON
+cargo xtask perf-bench --scenario cli-overhead   # [P1 m2] vs curl
+cargo run -p kerux-cli -- run examples/basic # [P1 m14] the `kerux` binary
+cargo xtask screenshot                       # [P2 m3] window captures per theme and scale
+```
+
+## Conventions
+
+- Format changes follow the `collection-format` skill: spec first, golden
+  files, byte-identical round trips.
+- Logic that a view needs (tree flattening, URL ↔ params sync, JSON fold
+  index) goes in `core` with unit tests; `gui` gets GPUI tests for wiring.
+- Tests that need a server use `xtask bench-server` (local only, no external
+  hosts in tests).
+- Files are LF (`.gitattributes`); golden files are compared byte for byte
+  on Windows too.
+- Milestone results are recorded in their `mNN` file (*Results*) in a
+  `docs:` commit, as in brizna.
+- Git: personal repo (`zgarciaa/kerux`, not created yet). Commits use the
+  repo-local identity (`zgarciaa`); push over SSH. Create or manage the GitHub repo, issues and milestones with `gh`.
