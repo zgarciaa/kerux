@@ -12,7 +12,7 @@ milestones it cites, not the whole phase. Unsettled points are in
 one; follow its *Proposed* line and say so, or ask.
 
 Status: Phase 0 done. Milestone 2 (workspace, licenses, CI) done
-2026-12-02, macOS CI pending. Milestone 3 (GPUI window) done 2026-12-02:
+2026-12-02 (macOS CI green since 2026-12-03). Milestone 3 (GPUI window) done 2026-12-02:
 `kerux-gui` opens the Phase 0 window. Milestone 4 (measurement) done
 2026-12-02: `cargo xtask perf-bench` and `bench-server` work; the empty
 window's baseline is over the idle budget on every platform (see
@@ -27,8 +27,8 @@ on Windows, RSS over on WSLg (its idle baseline already is). Milestone 7
 `import` and `cli` are still empty skeletons; `storage` has only the
 round-trip test. Milestone 8 (Gate 1) done 2026-12-03: **GPUI stays**
 (`gpui-kit =0.12.0`); the idle budget line checks private memory, not RSS
-(16.2 MiB on Windows; WSLg over, lavapipe); macOS CI still pending (no
-runner). Next: Phase 1 (from milestone 2); Phase 2 after Phase 1's exit.
+(16.2 MiB on Windows; WSLg over, lavapipe); CI green on Windows, Ubuntu
+and macOS. Next: Phase 1 (from milestone 2); Phase 2 after Phase 1's exit.
 
 ## Hard rules
 

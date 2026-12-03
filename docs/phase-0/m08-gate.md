@@ -1,6 +1,6 @@
 # Phase 0, milestone 8 — Gate round
 
-[Phase 0](README.md) · Done 2026-12-03 (macOS CI pending)
+[Phase 0](README.md) · Done 2026-12-03
 
 ## Goal
 
@@ -165,19 +165,26 @@ CI.
   (run 47158754932,
   push of `14246ec`, the 17 commits of milestones 4–7): `deny` 39 s,
   `check (ubuntu-latest)` 6 min 10 s, `check (windows-latest)` green.
-- **macOS: still open.**
-  run 47158783542,
+- **macOS: green**, on the fifth attempt.
+  Run 47158783542,
   started by hand for the gate, was cancelled after 15 minutes in the queue
   with "The job was not acquired by Runner of type hosted even after
   multiple attempts" (capacity constraints on macOS arm64 runners), the
   third time since milestone 2. A retry the same day (run 47186024335, on
-  `13560e4`) failed the same way, the fourth. The criterion stays open until
-  a run passes; since the repo went public, `CI macOS` runs on every push
-  to `main` ([repository settings](../repo-settings.md)).
+  `13560e4`) failed the same way, the fourth. On the recreated repo, where
+  `CI macOS` runs on every push to `main`
+  ([repository settings](../repo-settings.md)), the push of `f97088e` got
+  a runner and passed:
+  [47190197444](https://github.com/zgarciaa/kerux/actions/runs/47190197444),
+  8 min 5 s; `CI` on the same push
+  ([47190197309](https://github.com/zgarciaa/kerux/actions/runs/47190197309))
+  green on Windows, Ubuntu and `deny`. Every CI criterion of the gate
+  passes.
 
-The run ids above belong to the first, private repo, which was recreated
-before going public; the runs are gone and their results are the ones
-written here ([repository settings](../repo-settings.md#history)).
+The run ids 47158754932, 47158783542 and 47186024335 belong to the first,
+private repo, which was recreated before going public; those runs are gone
+and their results are the ones written here
+([repository settings](../repo-settings.md#history)).
 
 ### Format
 

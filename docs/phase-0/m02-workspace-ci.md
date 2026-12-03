@@ -1,6 +1,6 @@
 # Phase 0, milestone 2 — Workspace, licenses and CI
 
-[Phase 0](README.md) · Done 2026-12-02 (macOS pending) · Labels: `area:core`
+[Phase 0](README.md) · Done 2026-12-02 (macOS CI green 2026-12-03, [milestone 8](m08-gate.md#ci)) · Labels: `area:core`
 `area:cli` `area:gui` `area:http` `area:storage` `area:import`
 
 ## Goal

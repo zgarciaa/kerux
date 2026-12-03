@@ -146,7 +146,7 @@ marketplace. "No" is written down here when a request comes in.
 
 ## Status
 
-### Phase 0 — done 2026-12-03 (macOS CI pending)
+### Phase 0 — done 2026-12-03
 
 Design and milestones: [phase-0/](phase-0/README.md). **Gate 1: GPUI
 stays**, at `gpui-kit =0.12.0` (`gpui-pre =0.3.15`, `zed@a36d485`). The
