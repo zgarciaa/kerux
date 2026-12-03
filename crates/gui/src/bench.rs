@@ -17,12 +17,20 @@
 //! - `stats`: `frame_max_us` and `frames` since the previous `stats`.
 //! - `send <url>`: puts the URL in the bar and sends it (GET).
 //! - `cancel`: cancels the request in flight.
+//! - `scroll-end`: scrolls the response to its last line in
+//!   `BENCH_SCROLL_STEPS` jumps, one per frame; acked after the frame that
+//!   shows the last line (`line=<n>`).
+//! - `close`: closes the response, dropping its body and index.
 //! - `quit`.
 //!
-//! `send` and `cancel` are acked after the present of the next frame, with
-//! the request state that frame shows (`bench op=cancel state=cancelled`):
-//! the ack means the UI shows the result. Milestone 6 adds `scroll-end` and
-//! the `formatted` ack.
+//! `send`, `cancel` and `close` are acked after the present of the next
+//! frame, with the request state that frame shows (`bench op=cancel
+//! state=cancelled`): the ack means the UI shows the result.
+//!
+//! After a `send`, the app also acks on its own, each after the present of
+//! the frame that shows it: `first-lines` once the viewer shows its first
+//! lines, and `formatted` once the whole body is indexed (`lines=<n>
+//! layout=pretty|raw`).
 //!
 //! `KERUX_BENCH_RUNTIME=multi-thread` runs the engine's tokio runtime with 2
 //! workers instead of the default current-thread one, to compare the two
@@ -87,8 +95,8 @@ struct FrameClock {
     frames: Cell<u64>,
     /// `first_frame_ms` was printed (or scheduled).
     first_frame_done: Cell<bool>,
-    /// Ops acked after the next frame is presented.
-    pending_acks: RefCell<Vec<&'static str>>,
+    /// Ops acked after the next frame is presented, with extra fields.
+    pending_acks: RefCell<Vec<(&'static str, String)>>,
 }
 
 thread_local! {
@@ -132,8 +140,12 @@ fn frame_painted(url: &FocusHandle, state: &'static str, window: &Window, cx: &m
     if !acks.is_empty() {
         // After the present of this frame, like `first_frame_ms`.
         cx.defer(move |_| {
-            for op in acks {
-                eprintln!("bench op={op} state={state}");
+            for (op, fields) in acks {
+                if fields.is_empty() {
+                    eprintln!("bench op={op} state={state}");
+                } else {
+                    eprintln!("bench op={op} state={state} {fields}");
+                }
             }
         });
     }
@@ -165,7 +177,15 @@ fn take_stats() -> (Duration, u64) {
 
 /// Acks `op` after the next frame is presented.
 fn ack_after_next_frame(op: &'static str) {
-    CLOCK.with(|c| c.pending_acks.borrow_mut().push(op));
+    ack_after_next_frame_with(op, String::new());
+}
+
+/// Acks `op` with `fields` (`key=value …`) after the next frame is
+/// presented. Does nothing outside bench mode.
+pub(crate) fn ack_after_next_frame_with(op: &'static str, fields: String) {
+    if enabled() {
+        CLOCK.with(|c| c.pending_acks.borrow_mut().push((op, fields)));
+    }
 }
 
 /// What the ops act on: the main window and its request view.
@@ -234,6 +254,14 @@ fn run_op(op: Op<'_>, target: &Target, cx: &mut App) {
         "cancel" => {
             ack_after_next_frame("cancel");
             target.view.update(cx, |view, cx| view.bench_cancel(cx));
+        }
+        "scroll-end" => {
+            // The view acks once the last jump is drawn.
+            target.view.update(cx, |view, cx| view.bench_scroll_end(cx));
+        }
+        "close" => {
+            ack_after_next_frame("close");
+            target.view.update(cx, |view, cx| view.bench_close(cx));
         }
         "stats" => {
             let (max, frames) = take_stats();

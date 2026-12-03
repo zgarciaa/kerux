@@ -2,13 +2,15 @@
 //!
 //! Phase 0 window (milestone 3): a method selector, a URL input, a Send button
 //! and a response pane. Milestone 5 wires Send to the engine thread
-//! (`kerux_http::HttpEngine`) and adds Cancel. The window is throwaway;
+//! (`kerux_http::HttpEngine`) and adds Cancel; milestone 6 shows the body in
+//! a virtualized viewer. The window is throwaway;
 //! Phase 2 rebuilds it. What stays is the shape: actions declared with
 //! `actions!`, so the keymap and the command palette reuse them, and the
 //! engine behind `kerux_core::HttpClient`.
 
 pub mod bench;
 mod request_view;
+mod response_viewer;
 
 pub use request_view::{METHODS, RequestState, RequestView, SendRequested};
 

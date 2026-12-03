@@ -2,7 +2,8 @@
 //!
 //! Send hands the request to the `HttpClient` (the engine thread in the app)
 //! and awaits its handle in a foreground task, so the UI thread never waits
-//! on the network. Cancel aborts it.
+//! on the network. Cancel aborts it. The body is indexed on the background
+//! executor and shown in the response viewer.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,12 +16,15 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Task, Window, div,
+    App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
+    Styled as _, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, div,
+    uniform_list,
 };
+use kerux_core::view::json::{Formatter, Layout, LineIndex, Step};
 use kerux_core::{Canceller, HttpClient, HttpError, PreparedRequest, Response};
 
+use crate::response_viewer::{BENCH_SCROLL_STEPS, Viewer};
 use crate::{Cancel, Send, bench};
 
 /// Key context of the request view, for key bindings.
@@ -44,12 +48,13 @@ pub enum RequestState {
     Idle,
     /// Sent; the response has not arrived.
     Sending,
-    /// A response arrived. Only its summary is kept until the viewer
-    /// (milestone 6).
+    /// A response arrived; its body is in the viewer.
     Received {
         status: u16,
         bytes: usize,
         elapsed: Duration,
+        /// The body was cut at the client's cap.
+        truncated: bool,
     },
     /// The request failed.
     Failed(SharedString),
@@ -68,12 +73,13 @@ impl RequestState {
         }
     }
 
-    fn finished(result: Result<Response, HttpError>) -> Self {
+    fn finished(result: &Result<Response, HttpError>) -> Self {
         match result {
             Ok(response) => RequestState::Received {
                 status: response.status,
                 bytes: response.body.len(),
                 elapsed: response.elapsed,
+                truncated: response.truncated,
             },
             Err(HttpError::Cancelled) => RequestState::Cancelled,
             Err(err) => RequestState::Failed(err.to_string().into()),
@@ -89,7 +95,15 @@ impl RequestState {
                 status,
                 bytes,
                 elapsed,
-            } => format!("{status} · {bytes} bytes · {} ms", elapsed.as_millis()).into(),
+                truncated,
+            } => {
+                let cut = if *truncated {
+                    " (truncated at the 100 MiB cap)"
+                } else {
+                    ""
+                };
+                format!("{status} · {bytes} bytes{cut} · {} ms", elapsed.as_millis()).into()
+            }
             RequestState::Failed(why) => why.clone(),
             RequestState::Cancelled => "Cancelled.".into(),
         }
@@ -110,6 +124,7 @@ pub struct RequestView {
     client: Arc<dyn HttpClient>,
     state: RequestState,
     in_flight: Option<InFlight>,
+    viewer: Option<Viewer>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -139,6 +154,7 @@ impl RequestView {
             client,
             state: RequestState::Idle,
             in_flight: None,
+            viewer: None,
             _subscriptions: vec![on_enter],
         }
     }
@@ -182,6 +198,8 @@ impl RequestView {
         if let Some(in_flight) = self.in_flight.take() {
             in_flight.canceller.cancel();
         }
+        // The previous response goes, and its memory with it.
+        self.viewer = None;
         let handle = self.client.send(PreparedRequest::new(
             request.method.to_string(),
             request.url.to_string(),
@@ -192,7 +210,10 @@ impl RequestView {
             // Gone if the view was closed meanwhile.
             let _ = this.update(cx, |this, cx| {
                 this.in_flight = None;
-                this.state = RequestState::finished(result);
+                this.state = RequestState::finished(&result);
+                if let Ok(response) = result {
+                    this.show_body(response.body, cx);
+                }
                 cx.notify();
             });
         });
@@ -218,6 +239,32 @@ impl RequestView {
         true
     }
 
+    /// Opens the viewer on `body` and starts indexing it in the background.
+    fn show_body(&mut self, body: Vec<u8>, cx: &mut Context<Self>) {
+        // Moving the Vec into the Arc moves its buffer, not its bytes.
+        let body = Arc::new(body);
+        let format = cx.spawn({
+            let body = body.clone();
+            async move |this, cx| format_body(this, body, cx).await
+        });
+        self.viewer = Some(Viewer {
+            body,
+            index: LineIndex::pretty_in_progress(),
+            scroll: UniformListScrollHandle::new(),
+            first_lines_shown: false,
+            bench_scroll_left: 0,
+            _format: format,
+        });
+    }
+
+    /// Closes the response: its body and index are dropped.
+    fn close_response(&mut self, cx: &mut Context<Self>) {
+        if self.viewer.take().is_some() {
+            self.state = RequestState::Idle;
+        }
+        cx.notify();
+    }
+
     /// Bench op `send <url>`: puts `url` in the bar and sends it.
     pub(crate) fn bench_send(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.url
@@ -230,6 +277,113 @@ impl RequestView {
     pub(crate) fn bench_cancel(&mut self, cx: &mut Context<Self>) {
         if !self.cancel(cx) {
             cx.notify();
+        }
+    }
+
+    /// Bench op `scroll-end`: starts the jumps to the last line (see
+    /// `render`). Without lines to scroll it is acked after the next frame.
+    pub(crate) fn bench_scroll_end(&mut self, cx: &mut Context<Self>) {
+        match self.viewer.as_mut().filter(|viewer| viewer.len() > 0) {
+            Some(viewer) => viewer.bench_scroll_left = BENCH_SCROLL_STEPS,
+            None => bench::ack_after_next_frame_with("scroll-end", "line=none".into()),
+        }
+        cx.notify();
+    }
+
+    /// Bench op `close`.
+    pub(crate) fn bench_close(&mut self, cx: &mut Context<Self>) {
+        self.close_response(cx);
+    }
+
+    /// One jump of a bench `scroll-end`, applied in the frame being drawn.
+    fn bench_scroll_step(&mut self, window: &mut Window) {
+        let Some(viewer) = self.viewer.as_mut() else {
+            return;
+        };
+        if viewer.bench_scroll_left == 0 {
+            return;
+        }
+        let last = viewer.len().saturating_sub(1);
+        let step = BENCH_SCROLL_STEPS - viewer.bench_scroll_left + 1;
+        viewer.bench_scroll_left -= 1;
+        if viewer.bench_scroll_left == 0 {
+            viewer.scroll.scroll_to_item(last, ScrollStrategy::Bottom);
+            bench::ack_after_next_frame_with("scroll-end", format!("line={last}"));
+        } else {
+            let target = last * step / BENCH_SCROLL_STEPS;
+            viewer.scroll.scroll_to_item(target, ScrollStrategy::Top);
+            window.request_animation_frame();
+        }
+    }
+}
+
+/// Indexes `body` a chunk at a time on the background executor, adding the
+/// lines to the view's viewer after each chunk so the first ones show while
+/// the rest is still being indexed. A body that is not JSON is indexed as
+/// raw lines instead. Stops if the viewer is closed or replaced.
+async fn format_body(this: WeakEntity<RequestView>, body: Arc<Vec<u8>>, cx: &mut AsyncApp) {
+    let mut formatter = Formatter::new();
+    loop {
+        let (next, lines, step) = cx
+            .background_spawn({
+                let body = body.clone();
+                async move {
+                    let mut lines = Vec::new();
+                    let step = formatter.step(&body, &mut lines);
+                    (formatter, lines, step)
+                }
+            })
+            .await;
+        formatter = next;
+        let raw = match step {
+            Step::Invalid(_) => {
+                let body = body.clone();
+                Some(
+                    cx.background_spawn(async move { LineIndex::raw(&body) })
+                        .await,
+                )
+            }
+            Step::More | Step::Done => None,
+        };
+        let more = this.update(cx, |this, cx| {
+            let Some(viewer) = this
+                .viewer
+                .as_mut()
+                .filter(|viewer| Arc::ptr_eq(&viewer.body, &body))
+            else {
+                return false;
+            };
+            viewer.index.extend(&lines);
+            let more = match raw {
+                Some(raw) => {
+                    viewer.index = raw;
+                    false
+                }
+                None if step == Step::More => true,
+                None => {
+                    viewer.index.complete();
+                    false
+                }
+            };
+            if !viewer.first_lines_shown && (viewer.len() > 0 || !more) {
+                viewer.first_lines_shown = true;
+                bench::ack_after_next_frame_with("first-lines", format!("lines={}", viewer.len()));
+            }
+            if !more {
+                let layout = match viewer.index.layout() {
+                    Layout::Pretty => "pretty",
+                    Layout::Raw => "raw",
+                };
+                bench::ack_after_next_frame_with(
+                    "formatted",
+                    format!("lines={} layout={layout}", viewer.len()),
+                );
+            }
+            cx.notify();
+            more
+        });
+        if !matches!(more, Ok(true)) {
+            break;
         }
     }
 }
@@ -263,8 +417,9 @@ impl Focusable for RequestView {
 }
 
 impl Render for RequestView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         bench::frame_begin();
+        self.bench_scroll_step(window);
         let theme = cx.theme();
         let focus_handle = self.focus_handle.clone();
         // While a request is in flight the button cancels it.
@@ -297,16 +452,65 @@ impl Render for RequestView {
             .child(div().flex_1().child(Input::new(&self.url)))
             .child(button);
 
-        let response = div()
+        let pane = div()
             .flex()
+            .flex_col()
             .flex_1()
-            .items_center()
-            .justify_center()
+            .min_h_0()
+            .overflow_hidden()
             .border_1()
             .border_color(theme.border)
-            .rounded(theme.radius)
-            .text_color(theme.muted_foreground)
-            .child(self.state.message());
+            .rounded(theme.radius);
+        let response = match &self.viewer {
+            Some(viewer) => {
+                let header = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{} · {}", self.state.message(), viewer.status()))
+                    .child(
+                        div().debug_selector(|| "close-button".into()).child(
+                            Button::new("close-response")
+                                .ghost()
+                                .label("Close")
+                                .on_click(cx.listener(|this, _, _, cx| this.close_response(cx))),
+                        ),
+                    );
+                let lines = uniform_list(
+                    "response-lines",
+                    viewer.len(),
+                    cx.processor(|this, range, _, cx| {
+                        this.viewer
+                            .as_ref()
+                            .map(|viewer| viewer.render_lines(range, cx))
+                            .unwrap_or_default()
+                    }),
+                )
+                .track_scroll(&viewer.scroll)
+                .size_full();
+                pane.child(header).child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .px_2()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_size(theme.mono_font_size)
+                        .child(lines),
+                )
+            }
+            None => pane
+                .items_center()
+                .justify_center()
+                .text_color(theme.muted_foreground)
+                .child(self.state.message()),
+        };
 
         div()
             .id("request-view")
@@ -544,9 +748,103 @@ mod tests {
                 status: 200,
                 bytes: 2,
                 elapsed: Duration::from_millis(7),
+                truncated: false,
             }
         );
         assert!(!client.aborted(1));
+    }
+
+    fn ok(body: &[u8]) -> Result<Response, HttpError> {
+        Ok(Response {
+            status: 200,
+            headers: Vec::new(),
+            body: body.to_vec(),
+            truncated: false,
+            elapsed: Duration::from_millis(1),
+        })
+    }
+
+    /// The viewer's lines as text, or `None` with no viewer open.
+    fn shown_lines(view: &Entity<RequestView>, cx: &mut VisualTestContext) -> Option<Vec<String>> {
+        cx.update(|_, cx| {
+            let viewer = view.read(cx).viewer.as_ref()?;
+            Some((0..viewer.len()).map(|i| viewer.line_text(i)).collect())
+        })
+    }
+
+    /// Sends a request and resolves it with `body`.
+    fn receive(body: &[u8], client: &FakeClient, cx: &mut VisualTestContext) {
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        client.resolve(client.sent() - 1, ok(body));
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn a_json_response_is_shown_formatted(cx: &mut TestAppContext) {
+        let (view, _sent, client, cx) = open(cx);
+        cx.simulate_input("http://localhost:8787/json/40");
+        receive(br#"{"a":[1,"x"],"b":{}}"#, &client, cx);
+        assert_eq!(
+            shown_lines(&view, cx).expect("the viewer is open"),
+            [
+                "{",
+                "  \"a\": [",
+                "    1,",
+                "    \"x\"",
+                "  ],",
+                "  \"b\": {}",
+                "}"
+            ]
+        );
+        let complete = cx.update(|_, cx| {
+            let viewer = view.read(cx).viewer.as_ref().unwrap();
+            (viewer.index.is_complete(), viewer.index.layout())
+        });
+        assert_eq!(complete, (true, Layout::Pretty));
+        // The list renders the visible lines (the window is tall enough for
+        // all seven).
+        assert!(cx.debug_bounds("close-button").is_some());
+    }
+
+    #[gpui_kit::test]
+    fn a_body_that_is_not_json_is_shown_as_text(cx: &mut TestAppContext) {
+        let (view, _sent, client, cx) = open(cx);
+        cx.simulate_input("http://localhost:8787/");
+        receive(
+            b"<html>
+  <p>hi</p>
+</html>
+",
+            &client,
+            cx,
+        );
+        assert_eq!(
+            shown_lines(&view, cx).unwrap(),
+            ["<html>", "  <p>hi</p>", "</html>"]
+        );
+        let layout = cx.update(|_, cx| view.read(cx).viewer.as_ref().unwrap().index.layout());
+        assert_eq!(layout, Layout::Raw);
+    }
+
+    #[gpui_kit::test]
+    fn close_and_a_new_send_drop_the_response(cx: &mut TestAppContext) {
+        let (view, _sent, client, cx) = open(cx);
+        cx.simulate_input("http://localhost:8787/json/2");
+        receive(b"[1]", &client, cx);
+        let body = cx.update(|_, cx| view.read(cx).viewer.as_ref().unwrap().body.clone());
+        click("close-button", cx);
+        assert_eq!(shown_lines(&view, cx), None);
+        assert_eq!(state(&view, cx), RequestState::Idle);
+        // The view held the only other reference to the body.
+        assert_eq!(Arc::strong_count(&body), 1);
+
+        receive(b"[2]", &client, cx);
+        assert_eq!(shown_lines(&view, cx).unwrap(), ["[", "  2", "]"]);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(state(&view, cx), RequestState::Sending);
+        assert_eq!(shown_lines(&view, cx), None);
     }
 
     #[gpui_kit::test]
