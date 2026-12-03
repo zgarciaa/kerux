@@ -59,7 +59,7 @@ GitHub runners for Windows, Ubuntu and `deny`, but the macOS job has not run
 yet (see below).
 
 **First CI run** (run 46913929910,
-push of `495a39a`): `check (windows-latest)` 48 s, `check (ubuntu-latest)`
+push of `2c9983d`): `check (windows-latest)` 48 s, `check (ubuntu-latest)`
 48 s, `deny` 34 s, all green. `check (macos-latest)` was cancelled twice
 (the run and one re-run) after 15 minutes in the queue with "The job was not
 acquired by Runner of type hosted even after multiple attempts" and GitHub's
@@ -119,8 +119,9 @@ or the resolve graph.
   Changed in [milestone 3](m03-window.md) (owner, 2026-12-02): with GPUI in
   the build a run costs far more, so `CI macOS` runs by hand only; it is
   started once to close this criterion and again before Gate 1.
-- No nightly schedule while the repo is private (owner, 2026-12-02): the free plan's Actions minutes are limited. With empty crates every
-  job takes under a minute, so a push to `main` costs about 14 billed
+- No nightly schedule while the repo is private (owner, 2026-12-02): the
+  free plan's Actions minutes are limited. With empty crates every job
+  takes under a minute, so a push to `main` costs about 14 billed
   minutes (Windows 1 min at 2×, two Linux jobs, macOS 1 min at 10×); a
   nightly run would add some 420 a month for no change. Reconsider when the
   repo goes public (Q19).

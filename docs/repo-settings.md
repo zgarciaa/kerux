@@ -2,7 +2,8 @@
 
 The GitHub settings of `zgarciaa/kerux`, written down so they can be checked
 and reapplied. Decided by the owner on 2026-12-03, when the repo was prepared
-to go public ([Q19](open-questions.md#q19)). Commands use `gh`; `R=zgarciaa/kerux`.
+to go public ([Q19](open-questions.md#q19)). Commands use `gh`;
+`R=zgarciaa/kerux`.
 
 ## Branches and merges
 
@@ -72,3 +73,8 @@ the old commits stayed on GitHub. The Actions runs cited by the Phase 0
 milestone files (run ids 46913929910, 46934123703, 47158754932,
 47158783542) belonged to the first repo and are gone; their results stay
 written in those files.
+
+It was recreated a second time the same day, about an hour after going
+public, to take notes about the owner's local setup out of the history.
+Pull request #1 and the runs of that second repo (47190197309,
+47190197444) went with it.

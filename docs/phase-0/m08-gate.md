@@ -18,7 +18,7 @@ If the gate fails on GPUI, milestones 3, 5 and 6 are redone on iced 0.14
 
 ## Results
 
-Measured on 2026-12-03, in one session, on the build of `14246ec` (the
+Measured on 2026-12-03, in one session, on the build of `35b8721` (the
 milestone 6 and 7 code): `gpui-kit =0.12.0`, which pins `gpui-pre =0.3.15`
 (snapshot of `zed@a36d485`). Release build (fat LTO), `cargo xtask
 perf-bench --no-build --scenario <name>`, same machine as milestones 4–6
@@ -127,7 +127,7 @@ binary size).
 **The idle budget line moves from RSS to private memory** (owner,
 2026-12-03): ≤ 60 MB of the app's private resident memory, the private
 working set on Windows and `smaps_rollup` `Private_*` on Linux, with RSS and
-Private Bytes recorded next to it. `perf-bench` checks it since `86f5c78`;
+Private Bytes recorded next to it. `perf-bench` checks it since `eb34041`;
 the roadmap budget, `CLAUDE.md`, the Phase 2 README and the `perf-bench`
 skill say so. On Windows: **16.2 MiB, within budget**. On WSLg: **153.4 MiB
 (over)**, because lavapipe's pages count as private there. The WSLg memory
@@ -137,7 +137,7 @@ native Linux is measured before v0.1 (Q4). The 10 MB JSON line
 
 ### Startup
 
-Re-measured on Windows on 2026-12-03, same binary (`14246ec`, `--no-build`),
+Re-measured on Windows on 2026-12-03, same binary (`35b8721`, `--no-build`),
 on a lighter but not idle machine: an agent working in WSL and a browser
 open, 20 % CPU load, 5.7 GB free of 15.8. Load only slows startup and
 frames, so a pass here holds on an idle machine.
@@ -163,7 +163,7 @@ CI.
 
 - **Windows, Ubuntu and `deny`: green**
   (run 47158754932,
-  push of `14246ec`, the 17 commits of milestones 4–7): `deny` 39 s,
+  push of `35b8721`, the 17 commits of milestones 4–7): `deny` 39 s,
   `check (ubuntu-latest)` 6 min 10 s, `check (windows-latest)` green.
 - **macOS: green**, on the fifth attempt.
   Run 47158783542,
@@ -171,25 +171,25 @@ CI.
   with "The job was not acquired by Runner of type hosted even after
   multiple attempts" (capacity constraints on macOS arm64 runners), the
   third time since milestone 2. A retry the same day (run 47186024335, on
-  `13560e4`) failed the same way, the fourth. On the recreated repo, where
+  `a1d3340`) failed the same way, the fourth. On the recreated repo, where
   `CI macOS` runs on every push to `main`
-  ([repository settings](../repo-settings.md)), the push of `f97088e` got
+  ([repository settings](../repo-settings.md)), the push of `c25a446` got
   a runner and passed:
-  [47190197444](https://github.com/zgarciaa/kerux/actions/runs/47190197444),
+  run 47190197444,
   8 min 5 s; `CI` on the same push
-  ([47190197309](https://github.com/zgarciaa/kerux/actions/runs/47190197309))
+  (run 47190197309)
   green on Windows, Ubuntu and `deny`. Every CI criterion of the gate
   passes.
 
 The run ids 47158754932, 47158783542 and 47186024335 belong to the first,
-private repo, which was recreated before going public; those runs are gone
-and their results are the ones written here
-([repository settings](../repo-settings.md#history)).
+private repo, and 47190197309 and 47190197444 to the second; both repos
+were recreated ([repository settings](../repo-settings.md#history)), so
+those runs are gone and their results are the ones written here.
 
 ### Format
 
 `docs/collection-format.md` v1 and `docs/adr/0001-collection-format.md` are
-in `main` since `eda33b8` (milestone 7).
+in `main` since `aa51dd8` (milestone 7).
 
 ### Re-estimates
 
