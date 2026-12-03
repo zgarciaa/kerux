@@ -31,7 +31,11 @@ round-trip test. Milestone 8 (Gate 1) done 2026-12-03: **GPUI stays**
 and macOS. Phase 1 milestone 2 (measurement first) done 2026-12-03:
 `perf-bench --scenario cli-overhead` records the curl baseline (~0.3–0.46
 ms per request), the `kerux run` side is `skipped` until milestone 14.
-Next: Phase 1 milestone 3 (collection model); Phase 2 after Phase 1's exit.
+Milestone 3 (collection model) done 2026-12-03: `kerux_core::model`, serde
+derives with `deny_unknown_fields`, spec rules checked on load,
+credentials print `***`; `examples/basic/` now covers every part of spec
+v1 (`admin/` folder). Next: Phase 1 milestone 4 (variables); Phase 2 after
+Phase 1's exit.
 
 ## Hard rules
 
