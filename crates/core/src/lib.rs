@@ -4,3 +4,7 @@
 //! It defines the `HttpClient`, `ScriptEngine` and `Storage` traits and
 //! depends on no implementation crate and no UI crate; `cargo xtask
 //! arch-check` enforces that rule.
+
+pub mod http;
+
+pub use http::{Canceller, HttpClient, HttpError, PreparedRequest, RequestHandle, Response};
