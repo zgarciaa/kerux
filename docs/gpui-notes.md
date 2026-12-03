@@ -242,11 +242,30 @@ Learned in milestone 6 (`crates/gui/src/response_viewer.rs`,
   `SetForegroundWindow` from another process is refused by Windows' focus
   rules.
 
+## Memory
+
+Read at Gate 1 ([Phase 0 milestone 8](phase-0/m08-gate.md#where-the-idle-memory-goes)),
+release build, idle 30 s:
+
+- **Windows:** of a 71 MiB working set, 45 MiB are DLL and EXE images
+  (mostly shareable: system DLLs and the GPU drivers) and 14.6 MiB mapped
+  sections; the private working set is about 16 MiB. On a laptop with
+  hybrid graphics both the NVIDIA and the Intel D3D11 drivers end up
+  loaded, although GPUI creates its device on DXGI adapter 0 only
+  (`gpui-pre-windows`, `directx_devices.rs`). Hence the idle budget line
+  checks private memory, not RSS.
+- **WSLg (lavapipe):** about 95 of 171 MiB are the software renderer
+  (`libLLVM` 57, Mesa's gallium, lvp and shared memfds). Linux counts those
+  pages as private, because no other process maps them.
+- iced 0.14 with wgpu, measured the same way, uses more on every GPU backend
+  (79–174 MiB RSS); see the gate's results.
+
 ## For later milestones
 
 - **Milestone 4 (done):** the WSLg GPU path is lavapipe (above). Measuring
-  the hardware path would need a Mesa build with `dzn`; not tried, left for
-  the owner or the gate round.
+  the hardware path would need a Mesa build with `dzn`; Ubuntu 26.04 still
+  ships no `dzn` ICD. Not tried at the gate either: WSLg memory stays a
+  software-rendering reading until native Linux is measured (Q4).
 - **Milestone 5 (done):** the async bridge, below.
 - **Logging:** GPUI reports useful facts (the GPU adapter, device loss)
   through the `log` crate. Printing them needs a logger, which is a new

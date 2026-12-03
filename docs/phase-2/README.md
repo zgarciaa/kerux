@@ -1,7 +1,7 @@
 # Phase 2 — GUI MVP → v0.1
 
 Proposed 2026-12-01. Scope, budget and the other phases are in the
-[roadmap](../ROADMAP.md). Estimate: 8–10 weeks part-time.
+[roadmap](../ROADMAP.md). Estimate: 3–5 weeks part-time (re-estimated at Gate 1; was 8–10).
 
 The desktop app on top of Phase 1's engine: the collection tree with
 editing, a request editor with tabs (params, headers, body with
@@ -74,7 +74,7 @@ The roadmap budget applies in full from this phase on:
 
 | Scenario | Target |
 |---|---|
-| Idle, 1 window, 1 collection open | ≤ 60 MB RSS ([Q5](../open-questions.md#q5)) |
+| Idle, 1 window, 1 collection open | ≤ 60 MB private, RSS recorded ([Q5](../open-questions.md#q5), [Gate 1](../phase-0/m08-gate.md)) |
 | 10 MB JSON response in the viewer | ≤ 150 MB RSS |
 | Cold start to a usable window, with the last collection reopened | < 300 ms |
 | Typing in the body editor | < 16 ms key → frame, p95 |

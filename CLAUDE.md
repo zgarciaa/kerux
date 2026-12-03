@@ -11,7 +11,7 @@ milestones it cites, not the whole phase. Unsettled points are in
 [docs/open-questions.md](docs/open-questions.md): do not invent an answer to
 one; follow its *Proposed* line and say so, or ask.
 
-Status: Phase 0 in progress. Milestone 2 (workspace, licenses, CI) done
+Status: Phase 0 done. Milestone 2 (workspace, licenses, CI) done
 2026-12-02, macOS CI pending. Milestone 3 (GPUI window) done 2026-12-02:
 `kerux-gui` opens the Phase 0 window. Milestone 4 (measurement) done
 2026-12-02: `cargo xtask perf-bench` and `bench-server` work; the empty
@@ -25,11 +25,15 @@ on Windows, RSS over on WSLg (its idle baseline already is). Milestone 7
 (collection format) done 2026-12-03: **TOML**, spec v1 in
 `docs/collection-format.md`, ADR 0001, `examples/basic/`. `script`,
 `import` and `cli` are still empty skeletons; `storage` has only the
-round-trip test. Next: milestone 8 (gate round); Phase 1 can start (Q3).
+round-trip test. Milestone 8 (Gate 1) done 2026-12-03: **GPUI stays**
+(`gpui-kit =0.12.0`); the idle budget line checks private memory, not RSS
+(16.2 MiB on Windows; WSLg over, lavapipe); macOS CI still pending (no
+runner). Next: Phase 1 (from milestone 2); Phase 2 after Phase 1's exit.
 
 ## Hard rules
 
-- **The budget is a requirement.** ≤ 60 MB RSS idle with a collection open,
+- **The budget is a requirement.** ≤ 60 MB private memory idle with a
+  collection open (private working set on Windows; RSS is recorded),
   ≤ 150 MB with a 10 MB JSON response, < 300 ms to a usable window, < 16 ms
   key → frame, < 40 MB binary, < 5 ms per request over curl. Any change that
   can affect them is checked with the `perf-bench` skill before it is

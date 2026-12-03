@@ -34,14 +34,14 @@ Out of scope: collections in the UI, environments, auth, storage, the CLI.
 
 | # | Milestone | Size | Area | Status |
 |---|---|---|---|---|
-| 1 | Phase 0 design (these documents) | S | docs | Proposed 2026-12-01 |
+| 1 | Phase 0 design (these documents) | S | docs | Done 2026-12-01 |
 | 2 | [Workspace, licenses and CI](m02-workspace-ci.md) | M | all | Done 2026-12-02 (macOS CI pending) |
 | 3 | [GPUI window](m03-window.md) | M | gui | Done 2026-12-02 |
 | 4 | [Measurement first](m04-measurement.md) | M | xtask | Done 2026-12-02 |
 | 5 | [Async bridge and cancellation](m05-async-bridge.md) | M | core, http, gui | Done 2026-12-03 |
 | 6 | [Large response viewer](m06-large-response.md) | M | core, gui | Done 2026-12-03 |
 | 7 | [Collection format decision](m07-collection-format.md) | M | core, storage | Done 2026-12-03 (TOML) |
-| 8 | [Gate round](m08-gate.md) | S | — | Proposed |
+| 8 | [Gate round](m08-gate.md) | S | — | Done 2026-12-03: GPUI stays (macOS CI pending) |
 
 Milestones 2 → 3 → 4 → 5 → 6 → 8 depend on each other (the critical path).
 Milestone 7 only needs 2 and runs in parallel with 3–6; it blocks Phase 1,
@@ -77,4 +77,8 @@ measured in this phase:
 - The decision is written in [milestone 8](m08-gate.md): GPUI stays (rev
   recorded) or the UI moves to iced.
 
-Results of the gate round: [milestone 8](m08-gate.md).
+Results of the gate round: [milestone 8](m08-gate.md). Gate 1 did not pass
+as written (idle RSS over on every platform, Windows startup over on a
+loaded machine, 276 ms when re-measured); the
+owner kept GPUI and moved the idle line from RSS to private memory, after
+measuring where the RSS goes and what iced 0.14 uses.

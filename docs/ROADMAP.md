@@ -33,12 +33,16 @@ What sets it apart from Postman, Insomnia, Bruno and Yaak:
 
 Measured with `cargo xtask perf-bench` (Phase 0,
 [milestone 4](phase-0/m04-measurement.md)). Memory is **RSS** (Working Set on
-Windows), as the proposal states; Private Bytes (Windows) and private RSS
-(Linux, `smaps_rollup`) are recorded next to it for context, as brizna does.
+Windows), as the proposal states, except the idle line: since Gate 1 it
+checks the app's **private** resident memory (private working set on
+Windows, `smaps_rollup` private on Linux), because most of a GPU app's RSS
+on Windows is system and driver DLL pages shared with other processes
+([Phase 0 milestone 8](phase-0/m08-gate.md)). RSS and Private Bytes are
+recorded next to it.
 
 | Metric | Target | How it is measured |
 |---|---|---|
-| RAM idle (1 window, 1 collection open) | **≤ 60 MB** | RSS after 30 s without input, with a generated 500-request collection ([Q5](open-questions.md#q5)) |
+| RAM idle (1 window, 1 collection open) | **≤ 60 MB** | private resident memory after 30 s without input, with a generated 500-request collection ([Q5](open-questions.md#q5)); RSS recorded |
 | RAM with a 10 MB JSON response open | **≤ 150 MB** | RSS with the viewer showing the response |
 | Cold start to a usable window | **< 300 ms** | process creation → first frame after which the URL bar takes input; new process, OS file cache warm; median of 20 launches ([Q6](open-questions.md#q6)) |
 | Typing latency in editors | **< 16 ms** | key event → present of the frame that shows it, in the body editor, p95 ([Q7](open-questions.md#q7)) |
@@ -54,7 +58,7 @@ is available ([Q4](open-questions.md#q4)).
 
 | Area | Choice | Notes |
 |---|---|---|
-| GUI | **GPUI + gpui-component** | Tree-sitter editor, virtualized tables and lists already there. Pre-1.0: pinned to an exact version (`gpui-kit`, see `docs/gpui-notes.md`). **Plan B: iced 0.14** |
+| GUI | **GPUI + gpui-component** | Tree-sitter editor, virtualized tables and lists already there. Pre-1.0: pinned to an exact version (`gpui-kit`, see `docs/gpui-notes.md`). Kept at Gate 1 ([Phase 0 milestone 8](phase-0/m08-gate.md)); iced 0.14, the plan B, was measured there and uses more memory on every GPU backend |
 | Async runtime | tokio | On a dedicated engine thread; results come back to GPUI through channels. Zed's `gpui_tokio` is a candidate bridge |
 | HTTP | reqwest (hyper) + rustls | No OpenSSL (banned in `deny.toml`); timeouts, proxies, client certs. Phase timings (DNS, connect, TLS) are not exposed by reqwest: v0.1 shows total and time to first byte ([Q14](open-questions.md#q14)) |
 | WebSocket (Phase 4) | tokio-tungstenite | |
@@ -104,9 +108,9 @@ crates depend on `core`, never on each other.
 
 | Phase | Estimate | Milestones | Exit |
 |---|---|---|---|
-| [0 — Feasibility spike](phase-0/README.md) | 2–3 weeks | 8 | **Gate 1**: ≤ 60 MB idle, < 300 ms start, cancellable request. Fail → iced |
-| [1 — Core and CLI](phase-1/README.md) | 4–6 weeks | 19 | Exit round ([Q16](open-questions.md#q16)) |
-| [2 — GUI MVP → v0.1](phase-2/README.md) | 8–10 weeks | 16 | v0.1 released with measurements; **Gate 2**: outside users' feedback orders Phases 3 and 4 |
+| [0 — Feasibility spike](phase-0/README.md) | 2–3 weeks (took 3 days) | 8 | **Gate 1**: ≤ 60 MB idle, < 300 ms start, cancellable request. Fail → iced |
+| [1 — Core and CLI](phase-1/README.md) | 2–3 weeks (was 4–6; re-estimated at Gate 1) | 19 | Exit round ([Q16](open-questions.md#q16)) |
+| [2 — GUI MVP → v0.1](phase-2/README.md) | 3–5 weeks (was 8–10; re-estimated at Gate 1) | 16 | v0.1 released with measurements; **Gate 2**: outside users' feedback orders Phases 3 and 4 |
 | [3 — Scripts and auth → v0.2](phase-3/README.md) | 6–8 weeks | 13 (high level) | v0.2 |
 | [4 — More protocols → v0.3](phase-4/README.md) | 6–8 weeks | 9 (high level) | v0.3 |
 | [5 — Extensibility](phase-5/README.md) | ongoing | 5 (high level) | — |
@@ -142,6 +146,17 @@ marketplace. "No" is written down here when a request comes in.
 
 ## Status
 
-### Phase 0 — in progress (since 2026-12-02)
+### Phase 0 — done 2026-12-03 (macOS CI pending)
 
-Design and milestones: [phase-0/](phase-0/README.md).
+Design and milestones: [phase-0/](phase-0/README.md). **Gate 1: GPUI
+stays**, at `gpui-kit =0.12.0` (`gpui-pre =0.3.15`, `zed@a36d485`). The
+gate did not pass as written: idle RSS was over on every platform and
+Windows startup was over on a loaded machine (276 ms when re-measured).
+Most of the Windows RSS is shared system and GPU-driver pages, and iced
+0.14 uses more with any GPU backend. The idle line now checks private
+memory (16.2 MiB on Windows). Results and the decision:
+[milestone 8](phase-0/m08-gate.md).
+
+### Phase 1 — can start
+
+Phase 0 milestones 5 and 7 are done ([Q3](open-questions.md#q3)).

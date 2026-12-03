@@ -1,7 +1,7 @@
 # Phase 1 — Core and CLI
 
 Proposed 2026-12-01. Scope, budget and the other phases are in the
-[roadmap](../ROADMAP.md). Estimate: 4–6 weeks part-time.
+[roadmap](../ROADMAP.md). Estimate: 2–3 weeks part-time (re-estimated at Gate 1; was 4–6).
 
 The engine, with no UI: the collection model, variables with inheritance,
 storage (collection files, keychain, SQLite history), the HTTP engine (every

@@ -6,13 +6,14 @@ as plain files you can keep in Git, and a CLI (`kerux`) that runs the same
 collections in CI.
 
 - **Local-first:** no account, no cloud, no telemetry.
-- **Fast and light by design:** ≤ 60 MB idle, < 300 ms to a usable window
+- **Fast and light by design:** ≤ 60 MB of private memory idle, < 300 ms
+  to a usable window
   ([budget](docs/ROADMAP.md#budget-a-requirement-not-a-goal)), measured and
   published with every release.
 - **One engine** for the GUI and the CLI.
 
-Status: **Phase 0 in progress** (feasibility spike). The workspace and its
-checks are in place; nothing usable yet. See
+Status: **Phase 0 done** (feasibility spike): GPUI kept at Gate 1. Nothing
+usable yet. See
 [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/phase-0/](docs/phase-0/README.md).
 
 ## Building
