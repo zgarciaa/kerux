@@ -28,7 +28,10 @@ on Windows, RSS over on WSLg (its idle baseline already is). Milestone 7
 round-trip test. Milestone 8 (Gate 1) done 2026-12-03: **GPUI stays**
 (`gpui-kit =0.12.0`); the idle budget line checks private memory, not RSS
 (16.2 MiB on Windows; WSLg over, lavapipe); CI green on Windows, Ubuntu
-and macOS. Next: Phase 1 (from milestone 2); Phase 2 after Phase 1's exit.
+and macOS. Phase 1 milestone 2 (measurement first) done 2026-12-03:
+`perf-bench --scenario cli-overhead` records the curl baseline (~0.3–0.46
+ms per request), the `kerux run` side is `skipped` until milestone 14.
+Next: Phase 1 milestone 3 (collection model); Phase 2 after Phase 1's exit.
 
 ## Hard rules
 
