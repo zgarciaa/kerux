@@ -35,13 +35,20 @@ impl PreparedRequest {
     }
 }
 
-/// A complete response: status, headers and the whole body.
+/// The most body a response keeps ([Q22](../../../docs/open-questions.md#q22)):
+/// 100 MiB. The rest is not read.
+pub const MAX_BODY_BYTES: usize = 100 * 1024 * 1024;
+
+/// A complete response: status, headers and the body, up to the client's
+/// body cap ([`MAX_BODY_BYTES`] by default).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Response {
     pub status: u16,
     /// In order, as received. Values that are not UTF-8 are decoded lossily.
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// The body was longer than the cap: `body` holds its first bytes only.
+    pub truncated: bool,
     /// From sending the request to the last byte of the body.
     pub elapsed: Duration,
 }
@@ -249,6 +256,7 @@ mod tests {
             status: 204,
             headers: vec![("x".into(), "y".into())],
             body: Vec::new(),
+            truncated: false,
             elapsed: Duration::from_millis(1),
         }
     }

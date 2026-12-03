@@ -11,7 +11,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use kerux_core::{HttpClient, HttpError, PreparedRequest, RequestHandle, Response};
+use kerux_core::{HttpClient, HttpError, MAX_BODY_BYTES, PreparedRequest, RequestHandle, Response};
 use tokio::runtime::{Builder, Handle};
 use tokio::sync::oneshot;
 
@@ -41,6 +41,8 @@ pub struct HttpEngine {
     /// Built on the first request, on the engine, so that an app that sends
     /// nothing pays neither the time nor the memory of the TLS setup.
     client: Arc<OnceLock<Result<reqwest::Client, String>>>,
+    /// Bytes of body kept per response; the rest is not read.
+    body_cap: usize,
     shutdown: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -69,9 +71,17 @@ impl HttpEngine {
         Ok(HttpEngine {
             runtime: handle,
             client: Arc::new(OnceLock::new()),
+            body_cap: MAX_BODY_BYTES,
             shutdown: Some(shutdown),
             thread: Some(thread),
         })
+    }
+
+    /// Keeps at most `bytes` of each response body instead of
+    /// [`MAX_BODY_BYTES`]; a longer body is cut and flagged `truncated`.
+    pub fn with_body_cap(mut self, bytes: usize) -> Self {
+        self.body_cap = bytes;
+        self
     }
 
     /// Tasks alive on the engine's runtime: requests in flight plus the
@@ -85,12 +95,13 @@ impl HttpEngine {
 impl HttpClient for HttpEngine {
     fn send(&self, request: PreparedRequest) -> RequestHandle {
         let client = self.client.clone();
+        let body_cap = self.body_cap;
         let task = self.runtime.spawn(async move {
             let client = match client.get_or_init(build_client) {
                 Ok(client) => client.clone(),
                 Err(why) => return Err(HttpError::Engine(why.clone())),
             };
-            execute(&client, request).await
+            execute(&client, request, body_cap).await
         });
         let abort = task.abort_handle();
         RequestHandle::new(
@@ -134,6 +145,7 @@ fn build_client() -> Result<reqwest::Client, String> {
 async fn execute(
     client: &reqwest::Client,
     request: PreparedRequest,
+    body_cap: usize,
 ) -> Result<Response, HttpError> {
     let method = reqwest::Method::from_bytes(request.method.as_bytes())
         .map_err(|_| HttpError::InvalidRequest(format!("bad method `{}`", request.method)))?;
@@ -148,7 +160,7 @@ async fn execute(
     }
 
     let started = Instant::now();
-    let response = builder.send().await.map_err(error)?;
+    let mut response = builder.send().await.map_err(error)?;
     let status = response.status().as_u16();
     let headers = response
         .headers()
@@ -160,11 +172,28 @@ async fn execute(
             )
         })
         .collect();
-    let body = response.bytes().await.map_err(error)?.to_vec();
+    // Read chunk by chunk into one buffer sized from Content-Length: the
+    // body exists once, and reading stops at the cap. Stopping early drops
+    // the connection instead of returning it to the pool.
+    let expected = response.content_length().map_or(0, |len| {
+        usize::try_from(len).unwrap_or(usize::MAX).min(body_cap)
+    });
+    let mut body = Vec::with_capacity(expected);
+    let mut truncated = false;
+    while let Some(chunk) = response.chunk().await.map_err(error)? {
+        let room = body_cap - body.len();
+        if chunk.len() > room {
+            body.extend_from_slice(&chunk[..room]);
+            truncated = true;
+            break;
+        }
+        body.extend_from_slice(&chunk);
+    }
     Ok(Response {
         status,
         headers,
         body,
+        truncated,
         elapsed: started.elapsed(),
     })
 }

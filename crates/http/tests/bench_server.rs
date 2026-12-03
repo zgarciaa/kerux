@@ -96,6 +96,33 @@ fn get_returns_status_and_body() {
 }
 
 #[test]
+fn a_body_over_the_cap_is_cut_and_flagged() {
+    let addr = server();
+    let engine = HttpEngine::start(Flavor::default())
+        .unwrap()
+        .with_body_cap(1000);
+    let get = |len: usize| {
+        block_on(engine.send(PreparedRequest::new(
+            "GET",
+            format!("http://{addr}/json/{len}"),
+        )))
+        .unwrap()
+    };
+
+    let at_cap = get(1000);
+    assert_eq!(at_cap.body, server::json_body(1000));
+    assert!(!at_cap.truncated);
+
+    let over = get(300_000);
+    assert_eq!(over.status, 200);
+    assert_eq!(over.body, server::json_body(300_000)[..1000]);
+    assert!(over.truncated);
+
+    // The engine still works after dropping a connection mid-body.
+    assert!(!get(10).truncated);
+}
+
+#[test]
 fn headers_and_body_reach_the_server() {
     let addr = server();
     let engine = HttpEngine::start(Flavor::default()).unwrap();

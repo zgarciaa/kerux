@@ -533,6 +533,7 @@ mod tests {
                 status: 200,
                 headers: Vec::new(),
                 body: b"{}".to_vec(),
+                truncated: false,
                 elapsed: Duration::from_millis(7),
             }),
         );

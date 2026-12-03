@@ -8,4 +8,6 @@
 pub mod http;
 pub mod view;
 
-pub use http::{Canceller, HttpClient, HttpError, PreparedRequest, RequestHandle, Response};
+pub use http::{
+    Canceller, HttpClient, HttpError, MAX_BODY_BYTES, PreparedRequest, RequestHandle, Response,
+};
