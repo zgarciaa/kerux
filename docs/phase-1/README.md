@@ -35,7 +35,7 @@ Out of scope: the GUI (Phase 2); JS scripts, OAuth2 and client certificates
 | # | Milestone | Size | Area | gfi | Status |
 |---|---|---|---|---|---|
 | 1 | Phase 1 design (these documents) | S | docs | | Proposed 2026-12-01 |
-| 2 | [Measurement first](m02-measurement.md) | S | cli | | Proposed |
+| 2 | [Measurement first](m02-measurement.md) | S | cli | | Done 2026-12-03 |
 | 3 | [Collection model](m03-model.md) | M | core | | Proposed |
 | 4 | [Variables and inheritance](m04-variables.md) | M | core | ✓ | Proposed |
 | 5 | [Read collections from disk](m05-storage-read.md) | M | storage | | Proposed |
