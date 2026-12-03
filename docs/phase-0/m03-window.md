@@ -31,7 +31,7 @@ Send button and an empty response pane. Done when:
 Done on 2026-12-02, in one session.
 
 **First CI run with GPUI** (run 46934123703,
-push of `1185617`, cold cache): `check (windows-latest)` 15 min 24 s,
+push of `d779a16`, cold cache): `check (windows-latest)` 15 min 24 s,
 `check (ubuntu-latest)` 8 min 29 s, `deny` 48 s, all green. The Ubuntu job's
 system packages (from m02, untested until now) are enough to build GPUI.
 `CI macOS` did not run (manual only, below).

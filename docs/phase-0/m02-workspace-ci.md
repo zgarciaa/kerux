@@ -59,7 +59,7 @@ GitHub runners for Windows, Ubuntu and `deny`, but the macOS job has not run
 yet (see below).
 
 **First CI run** (run 46913929910,
-push of `5fe82d4`): `check (windows-latest)` 48 s, `check (ubuntu-latest)`
+push of `495a39a`): `check (windows-latest)` 48 s, `check (ubuntu-latest)`
 48 s, `deny` 34 s, all green. `check (macos-latest)` was cancelled twice
 (the run and one re-run) after 15 minutes in the queue with "The job was not
 acquired by Runner of type hosted even after multiple attempts" and GitHub's
