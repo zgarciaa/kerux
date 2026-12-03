@@ -11,9 +11,9 @@ benchmark, interprets it and reports it.
 **Status:** the xtask exists since Phase 0 milestone 4
 (`docs/phase-0/m04-measurement.md`): `idle`, `startup`, `size`, `cancel` and
 `large-json` run. `cancel` measures since milestone 5
-(`docs/phase-0/m05-async-bridge.md`); `large-json` reports its ops as
-`skipped` until milestone 6; the later scenarios print that they land later
-and measure nothing. Never improvise a
+(`docs/phase-0/m05-async-bridge.md`), `large-json` since milestone 6
+(`docs/phase-0/m06-large-response.md`); the later scenarios print that
+they land later and measure nothing. Never improvise a
 measurement the xtask does not make.
 
 ## Run
@@ -65,6 +65,13 @@ present and vsync waits do not count. `bench:quit` exits. Memory: Windows
 Memory and sizes are MiB. Network scenarios start `bench-server` on
 127.0.0.1 inside the xtask. Exit code 1 means a budget was exceeded or the
 app could not be measured; 2 is a usage error.
+
+`large-json` also waits for the acks the app sends on its own after a
+`send`: `first-lines` (the viewer shows its first lines) and `formatted
+lines=<n> layout=pretty|raw` (the body is fully indexed).
+`bench:scroll-end` jumps to the last line in 20 frames, one per frame, and
+`bench:close` drops the response, after which memory is sampled again (RSS
+after close vs before Send is recorded, not a budget line).
 
 ## Interpret
 

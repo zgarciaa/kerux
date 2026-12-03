@@ -510,40 +510,65 @@ fn cancel(gui: &Path, report: &mut Report) -> Result<(), String> {
 /// The large response of Phase 0: 10 MB of JSON.
 const LARGE_JSON_BYTES: usize = 10 * 1024 * 1024;
 
-/// Phase 0 milestone 6: `bench:send <url>/json/10485760`, the `formatted`
-/// ack, memory, `bench:scroll-end`, `bench:stats`.
+/// Phase 0 milestone 6: memory before Send, `bench:send
+/// <url>/json/10485760`, the `first-lines` and `formatted` acks, memory with
+/// the response shown, `bench:stats`, `bench:scroll-end`, `bench:stats`,
+/// `bench:close`, memory after closing.
 fn large_json(gui: &Path, report: &mut Report) -> Result<(), String> {
     let base = start_server(report)?;
     let (mut app, _) = launch(gui)?;
     report.op(&mut app, "stats", "", OP_TIMEOUT);
+    let before = app.memory(MEM_SAMPLES, MEM_EVERY);
     let url = format!("{base}/json/{LARGE_JSON_BYTES}");
     let sent = Instant::now();
     let send = report.op(&mut app, "send", &url, NETWORK_OP_TIMEOUT);
-    let formatted = if send.is_ack() {
-        let reply = app.ack_since("formatted", sent, NETWORK_OP_TIMEOUT);
-        report.record("formatted", reply.clone());
+    let after_send = |app: &mut BenchApp, report: &mut Report, op: &str| {
+        let reply = if send.is_ack() {
+            app.ack_since(op, sent, NETWORK_OP_TIMEOUT)
+        } else {
+            Reply::Skipped(SkipReason::Dependency)
+        };
+        report.record(op, reply.clone());
         reply
-    } else {
-        let skipped = Reply::Skipped(SkipReason::Dependency);
-        report.record("formatted", skipped.clone());
-        skipped
     };
-    let mem = if formatted.is_ack() {
+    let first_lines = after_send(&mut app, report, "first-lines");
+    let formatted = after_send(&mut app, report, "formatted");
+    let shown = if formatted.is_ack() {
         app.memory(MEM_SAMPLES, MEM_EVERY)
     } else {
         None
     };
+    let loading = report.op(&mut app, "stats", "", OP_TIMEOUT);
     let scroll = if formatted.is_ack() {
-        report.op(&mut app, "scroll-end", "", OP_TIMEOUT)
+        // 20 jumps, one per frame: slow frames on WSLg need more than 2 s.
+        report.op(&mut app, "scroll-end", "", NETWORK_OP_TIMEOUT)
     } else {
         let skipped = Reply::Skipped(SkipReason::Dependency);
         report.record("scroll-end", skipped.clone());
         skipped
     };
-    let stats = report.op(&mut app, "stats", "", OP_TIMEOUT);
+    let scrolling = report.op(&mut app, "stats", "", OP_TIMEOUT);
+    let close = report.op(&mut app, "close", "", OP_TIMEOUT);
+    let closed = if close.is_ack() {
+        // Let the allocator hand the freed pages back.
+        std::thread::sleep(Duration::from_secs(1));
+        app.memory(MEM_SAMPLES, MEM_EVERY)
+    } else {
+        None
+    };
     app.quit();
+    expect_state("formatted", &formatted, "received")?;
+    expect_state("close", &close, "idle")?;
+    if let (Some(lines), Some(layout)) = (formatted.text("lines"), formatted.text("layout")) {
+        report
+            .notes
+            .push(format!("response: {lines} lines, layout {layout}"));
+        if layout != "pretty" {
+            return Err(format!("the response was indexed as `{layout}`, not JSON"));
+        }
+    }
 
-    report.lines.push(match mem {
+    report.lines.push(match shown {
         Some(mem) => Line::checked(
             "RSS, 10 MB JSON shown",
             mem.rss as f64 / MIB,
@@ -558,18 +583,41 @@ fn large_json(gui: &Path, report: &mut Report) -> Result<(), String> {
             "the response was not formatted",
         ),
     });
-    if let Some(t) = formatted.latency() {
-        report.lines.push(Line::info(
-            "Send to formatted",
-            t.as_secs_f64() * 1000.0,
-            "ms",
-        ));
+    for (metric, reply) in [
+        ("Send to first lines shown", &first_lines),
+        ("Send to formatted", &formatted),
+    ] {
+        if let Some(t) = reply.latency() {
+            report
+                .lines
+                .push(Line::info(metric, t.as_secs_f64() * 1000.0, "ms"));
+        }
     }
     report.lines.push(frame_line(
-        "longest frame, Send to end of scroll",
-        &stats,
+        "longest frame, Send to formatted",
+        &loading,
+        ("formatted", &formatted),
+    ));
+    report.lines.push(frame_line(
+        "longest frame, scrolling to the end",
+        &scrolling,
         ("scroll-end", &scroll),
     ));
+    if let Some(before) = before {
+        report.lines.push(Line::info(
+            "RSS before Send",
+            before.rss as f64 / MIB,
+            "MiB",
+        ));
+        if let Some(closed) = closed {
+            let delta = (closed.rss as f64 - before.rss as f64) / MIB;
+            report.lines.push(
+                Line::info("RSS after close", closed.rss as f64 / MIB, "MiB").with_note(format!(
+                    "{delta:+.1} MiB vs before Send (target within 10, recorded only)"
+                )),
+            );
+        }
+    }
     Ok(())
 }
 
