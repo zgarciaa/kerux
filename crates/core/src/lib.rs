@@ -6,6 +6,7 @@
 //! arch-check` enforces that rule.
 
 pub mod http;
+pub mod model;
 pub mod view;
 
 pub use http::{
