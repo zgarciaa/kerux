@@ -184,14 +184,35 @@ Learned in milestone 4, for the bench mode (`crates/gui/src/bench.rs`).
 - With nothing happening, the window still draws about twice a second: the
   URL input's cursor blinks (26 frames in 30 s on Windows, 63 on WSLg).
 
+## Async bridge
+
+Learned in milestone 5 (`crates/gui/src/request_view.rs`,
+`crates/http/src/lib.rs`).
+
+- Zed's `gpui_tokio` is not among the published `gpui-pre` crates, so it is
+  not available at this pin. No bridge crate is needed either: a tokio
+  `JoinHandle` is an ordinary future whose waker is whatever polls it, so a
+  GPUI foreground task can await it directly while the task runs on the
+  engine thread's runtime. `kerux-core`'s `RequestHandle` wraps it (with
+  `std` types only) and the view awaits it in `cx.spawn`.
+- `Context::spawn(async move |this: WeakEntity<T>, cx: &mut AsyncApp| ..)`
+  takes an async closure; `this.update(cx, |this, cx| ..)` fails once the
+  view is gone, which is ignored.
+- The view keeps the `Task` it spawned. Dropping a GPUI `Task` cancels its
+  future, but the future is only dropped when the executor next runs it, so
+  Cancel also calls the request's `Canceller` to abort the tokio task at
+  once, and sets the state itself instead of waiting for the result.
+- Clearing the stored `Task` from inside that task's own `update` (when the
+  response arrives) is fine: the future completes in the same poll.
+- `InputState::set_value(text, window, cx)` (from `gpui-base`) sets the URL
+  input from code; the bench's `send <url>` op uses it.
+
 ## For later milestones
 
 - **Milestone 4 (done):** the WSLg GPU path is lavapipe (above). Measuring
   the hardware path would need a Mesa build with `dzn`; not tried, left for
   the owner or the gate round.
-- **Milestone 5:** Zed's `gpui_tokio` is not among the published `gpui-pre`
-  crates, so it is not available at this pin; the async bridge will most
-  likely be the channel bridge.
+- **Milestone 5 (done):** the async bridge, below.
 - **Logging:** GPUI reports useful facts (the GPU adapter, device loss)
   through the `log` crate. Printing them needs a logger, which is a new
   dependency to decide on.

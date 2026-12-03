@@ -1,14 +1,18 @@
 //! `kerux-gui`: the desktop app.
 //!
 //! Phase 0 window (milestone 3): a method selector, a URL input, a Send button
-//! and an empty response pane. The window is throwaway; Phase 2 rebuilds it.
-//! What stays is the shape: actions declared with `actions!`, so the keymap
-//! and the command palette reuse them.
+//! and a response pane. Milestone 5 wires Send to the engine thread
+//! (`kerux_http::HttpEngine`) and adds Cancel. The window is throwaway;
+//! Phase 2 rebuilds it. What stays is the shape: actions declared with
+//! `actions!`, so the keymap and the command palette reuse them, and the
+//! engine behind `kerux_core::HttpClient`.
 
 pub mod bench;
 mod request_view;
 
-pub use request_view::{METHODS, RequestView, SendRequested};
+pub use request_view::{METHODS, RequestState, RequestView, SendRequested};
+
+use std::sync::Arc;
 
 use gpui_kit::{
     App, AppContext as _, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions,
@@ -19,7 +23,9 @@ actions!(
     kerux,
     [
         /// Send the request in the focused request view.
-        Send
+        Send,
+        /// Cancel the request in flight in the focused request view.
+        Cancel
     ]
 );
 
@@ -49,6 +55,9 @@ pub fn run() {
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx| {
             init(cx);
+            let engine = kerux_http::HttpEngine::start(bench::engine_flavor())
+                .expect("failed to start the engine thread");
+            let client: Arc<dyn kerux_core::HttpClient> = Arc::new(engine);
             // Windows and Linux keep the app alive with no windows open.
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
@@ -69,13 +78,13 @@ pub fn run() {
                 }),
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| RequestView::new(window, cx))
+            let (window, view) = gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| RequestView::new(client, window, cx))
             })
             .expect("failed to open the main window");
             cx.activate(true);
             if bench::enabled() {
-                bench::start(cx);
+                bench::start(window, view, cx);
             }
         });
 }

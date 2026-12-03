@@ -13,6 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 gpui-kit.workspace = true
+kerux-core.workspace = true
+kerux-http.workspace = true
 
 # Bench mode only (`KERUX_BENCH=1`): the process start time.
 [target.'cfg(windows)'.dependencies]

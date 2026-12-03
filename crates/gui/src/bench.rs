@@ -12,13 +12,26 @@
 //!   `bench op=<op> key=value…`. An op it does not know yet gets
 //!   `bench unknown op=<op>`, which the xtask reports as skipped.
 //!
-//! Ops: `stats` (`frame_max_us` and `frames` since the previous `stats`) and
-//! `quit`. Later milestones add theirs (`send`, `cancel`, `scroll-end`).
+//! Ops:
+//!
+//! - `stats`: `frame_max_us` and `frames` since the previous `stats`.
+//! - `send <url>`: puts the URL in the bar and sends it (GET).
+//! - `cancel`: cancels the request in flight.
+//! - `quit`.
+//!
+//! `send` and `cancel` are acked after the present of the next frame, with
+//! the request state that frame shows (`bench op=cancel state=cancelled`):
+//! the ack means the UI shows the result. Milestone 6 adds `scroll-end` and
+//! the `formatted` ack.
+//!
+//! `KERUX_BENCH_RUNTIME=multi-thread` runs the engine's tokio runtime with 2
+//! workers instead of the default current-thread one, to compare the two
+//! (milestone 5).
 //!
 //! Without `KERUX_BENCH=1` none of this runs: the request view adds no
-//! element and no thread reads stdin.
+//! element, no thread reads stdin and `KERUX_BENCH_RUNTIME` is ignored.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::io::BufRead as _;
@@ -26,12 +39,31 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
-use gpui_kit::{App, AsyncApp, FocusHandle, IntoElement, Styled as _, Window, canvas, deferred};
+use gpui_kit::{
+    AnyWindowHandle, App, AsyncApp, Entity, FocusHandle, IntoElement, Styled as _, Window, canvas,
+    deferred,
+};
+use kerux_http::Flavor;
+
+use crate::RequestView;
 
 /// Whether bench mode is on (`KERUX_BENCH=1`), read once.
 pub fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("KERUX_BENCH").is_some_and(|v| v == "1"))
+}
+
+/// The engine runtime's flavor: the default, or the one
+/// `KERUX_BENCH_RUNTIME` picks in bench mode.
+pub fn engine_flavor() -> Flavor {
+    if !enabled() {
+        return Flavor::default();
+    }
+    match std::env::var("KERUX_BENCH_RUNTIME").as_deref() {
+        Ok("multi-thread") => Flavor::MultiThread { workers: 2 },
+        Ok("current-thread") => Flavor::CurrentThread,
+        _ => Flavor::default(),
+    }
 }
 
 /// Records when `main` started, the fallback for the process start on
@@ -55,6 +87,8 @@ struct FrameClock {
     frames: Cell<u64>,
     /// `first_frame_ms` was printed (or scheduled).
     first_frame_done: Cell<bool>,
+    /// Ops acked after the next frame is presented.
+    pending_acks: RefCell<Vec<&'static str>>,
 }
 
 thread_local! {
@@ -64,6 +98,7 @@ thread_local! {
             max: Cell::new(Duration::ZERO),
             frames: Cell::new(0),
             first_frame_done: Cell::new(false),
+            pending_acks: RefCell::new(Vec::new()),
         }
     };
 }
@@ -79,12 +114,12 @@ pub fn frame_begin() {
 /// deferred draw with the highest priority, after overlays), so the time
 /// from `frame_begin` to its paint covers render, layout, prepaint and paint.
 /// `url` is the URL input's focus handle: the first frame counts once it has
-/// focus.
-pub fn frame_end(url: FocusHandle) -> impl IntoElement {
+/// focus. `state` is the request state this frame shows.
+pub fn frame_end(url: FocusHandle, state: &'static str) -> impl IntoElement {
     deferred(
         canvas(
             |_, _, _| {},
-            move |_, _, window, cx| frame_painted(&url, window, cx),
+            move |_, _, window, cx| frame_painted(&url, state, window, cx),
         )
         .absolute()
         .size_0(),
@@ -92,7 +127,16 @@ pub fn frame_end(url: FocusHandle) -> impl IntoElement {
     .priority(usize::MAX)
 }
 
-fn frame_painted(url: &FocusHandle, window: &Window, cx: &mut App) {
+fn frame_painted(url: &FocusHandle, state: &'static str, window: &Window, cx: &mut App) {
+    let acks = CLOCK.with(|c| c.pending_acks.take());
+    if !acks.is_empty() {
+        // After the present of this frame, like `first_frame_ms`.
+        cx.defer(move |_| {
+            for op in acks {
+                eprintln!("bench op={op} state={state}");
+            }
+        });
+    }
     let report_first = CLOCK.with(|c| {
         if let Some(start) = c.start.take() {
             c.max.set(c.max.get().max(start.elapsed()));
@@ -119,8 +163,21 @@ fn take_stats() -> (Duration, u64) {
     CLOCK.with(|c| (c.max.replace(Duration::ZERO), c.frames.replace(0)))
 }
 
+/// Acks `op` after the next frame is presented.
+fn ack_after_next_frame(op: &'static str) {
+    CLOCK.with(|c| c.pending_acks.borrow_mut().push(op));
+}
+
+/// What the ops act on: the main window and its request view.
+#[derive(Clone)]
+struct Target {
+    window: AnyWindowHandle,
+    view: Entity<RequestView>,
+}
+
 /// Starts reading bench ops from stdin. Call once, after the window opens.
-pub fn start(cx: &mut App) {
+pub fn start(window: AnyWindowHandle, view: Entity<RequestView>, cx: &mut App) {
+    let target = Target { window, view };
     let inbox = Arc::new(Inbox::default());
     let reader = inbox.clone();
     std::thread::Builder::new()
@@ -139,7 +196,7 @@ pub fn start(cx: &mut App) {
     cx.spawn(async move |cx: &mut AsyncApp| {
         while let Some(line) = inbox.next().await {
             if let Some(op) = parse_op(&line) {
-                cx.update(|cx| run_op(op, cx));
+                cx.update(|cx| run_op(op, &target, cx));
             }
         }
     })
@@ -162,8 +219,22 @@ fn parse_op(line: &str) -> Option<Op<'_>> {
     })
 }
 
-fn run_op(op: Op<'_>, cx: &mut App) {
+fn run_op(op: Op<'_>, target: &Target, cx: &mut App) {
     match op.name {
+        "send" => {
+            ack_after_next_frame("send");
+            let view = target.view.clone();
+            let updated = target.window.update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| view.bench_send(op.args, window, cx));
+            });
+            if updated.is_err() {
+                eprintln!("bench op=send state=no-window");
+            }
+        }
+        "cancel" => {
+            ack_after_next_frame("cancel");
+            target.view.update(cx, |view, cx| view.bench_cancel(cx));
+        }
         "stats" => {
             let (max, frames) = take_stats();
             eprintln!(
