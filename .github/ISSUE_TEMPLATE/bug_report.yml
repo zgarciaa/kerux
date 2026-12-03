@@ -1,0 +1,57 @@
+name: Bug report
+description: Something does not work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security issues go through [private reporting](https://github.com/zgarciaa/kerux/security/advisories/new), not here.
+        Never paste secrets (tokens, passwords, keys) in an issue.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: A minimal collection or request helps most (with secrets removed).
+      placeholder: |
+        1. Open ...
+        2. Send ...
+        3. See ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Kerux version or commit
+      placeholder: v0.1.0, or the commit hash if built from source
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows
+        - Linux (Wayland)
+        - Linux (X11)
+        - macOS
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS version and GPU
+      placeholder: Windows 11 24H2, NVIDIA RTX 3060 / Ubuntu 26.04, Intel Iris Xe
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or output
+      description: Anything printed to the terminal, with secrets removed.
+      render: text

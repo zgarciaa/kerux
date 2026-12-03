@@ -27,6 +27,13 @@ cargo xtask arch-check   # crate dependency rule
 cargo deny check         # licenses, bans, advisories (needs cargo-deny)
 ```
 
+## Contributing
+
+Issues and pull requests are welcome; read [CONTRIBUTING.md](CONTRIBUTING.md)
+first (Conventional Commits, PRs merged by rebase, the performance budget).
+Security issues: [SECURITY.md](SECURITY.md). This project follows a
+[code of conduct](CODE_OF_CONDUCT.md).
+
 ## License
 
 Licensed under either of
