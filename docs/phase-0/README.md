@@ -38,7 +38,7 @@ Out of scope: collections in the UI, environments, auth, storage, the CLI.
 | 2 | [Workspace, licenses and CI](m02-workspace-ci.md) | M | all | Done 2026-12-02 (macOS CI pending) |
 | 3 | [GPUI window](m03-window.md) | M | gui | Done 2026-12-02 |
 | 4 | [Measurement first](m04-measurement.md) | M | xtask | Done 2026-12-02 |
-| 5 | [Async bridge and cancellation](m05-async-bridge.md) | M | core, http, gui | Proposed |
+| 5 | [Async bridge and cancellation](m05-async-bridge.md) | M | core, http, gui | Done 2026-12-03 |
 | 6 | [Large response viewer](m06-large-response.md) | M | core, gui | Proposed |
 | 7 | [Collection format decision](m07-collection-format.md) | M | core, storage | Proposed |
 | 8 | [Gate round](m08-gate.md) | S | — | Proposed |

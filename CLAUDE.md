@@ -13,10 +13,14 @@ one; follow its *Proposed* line and say so, or ask.
 
 Status: Phase 0 in progress. Milestone 2 (workspace, licenses, CI) done
 2026-12-02, macOS CI pending. Milestone 3 (GPUI window) done 2026-12-02:
-`kerux-gui` opens the Phase 0 window; the other crates are still empty
-skeletons. Milestone 4 (measurement) done 2026-12-02: `cargo xtask
-perf-bench` and `bench-server` work; the empty window's baseline is over the
-idle budget on every platform (see `docs/phase-0/m04-measurement.md`).
+`kerux-gui` opens the Phase 0 window. Milestone 4 (measurement) done
+2026-12-02: `cargo xtask perf-bench` and `bench-server` work; the empty
+window's baseline is over the idle budget on every platform (see
+`docs/phase-0/m04-measurement.md`). Milestone 5 (async bridge) done
+2026-12-03: `HttpClient` in `core`, `HttpEngine` (reqwest + rustls,
+current-thread tokio on the engine thread) in `http`, Send / Cancel in the
+window; `storage`, `script`, `import` and `cli` are still empty skeletons.
+Next: milestone 6 (large response viewer); milestone 7 can run in parallel.
 
 ## Hard rules
 
