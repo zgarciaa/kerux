@@ -10,9 +10,10 @@ benchmark, interprets it and reports it.
 
 **Status:** the xtask exists since Phase 0 milestone 4
 (`docs/phase-0/m04-measurement.md`): `idle`, `startup`, `size`, `cancel` and
-`large-json` run. `cancel` and `large-json` report their ops as `skipped`
-until the milestone that implements them (5 and 6); the later scenarios
-print that they land later and measure nothing. Never improvise a
+`large-json` run. `cancel` measures since milestone 5
+(`docs/phase-0/m05-async-bridge.md`); `large-json` reports its ops as
+`skipped` until milestone 6; the later scenarios print that they land later
+and measure nothing. Never improvise a
 measurement the xtask does not make.
 
 ## Run
@@ -25,6 +26,7 @@ cargo xtask perf-bench --scenario startup      # 20 launches (+1 warm-up): media
 cargo xtask perf-bench --scenario startup --runs 5
 cargo xtask perf-bench --scenario size         # release binary sizes
 cargo xtask perf-bench --scenario cancel       # P0 m5: cancel a hung request, frames
+$env:KERUX_BENCH_RUNTIME = "multi-thread"      # bench mode only: engine runtime with 2 workers (default current-thread)
 cargo xtask perf-bench --scenario large-json   # P0 m6: 10 MB JSON, RSS and frames
 cargo xtask perf-bench --scenario cli-overhead # P1 m2: per request vs curl
 cargo xtask perf-bench --scenario collection   # P2 m2: idle with a 500-request collection
@@ -52,7 +54,10 @@ reads `bench:<op> [args]` lines from stdin and acks each on stderr with
 `bench op=<op> key=value…`; an op it does not know yet gets `bench unknown
 op=<op>`. Either that or no ack in 2 s (10 s for network ops) is `skipped`,
 not failed. `bench:stats` reports `frame_max_us` and `frames` since the last
-`bench:stats`; a frame is timed from the start of the request view's
+`bench:stats`; `bench:send <url>` and `bench:cancel` are acked after the
+present of the next frame with the request state it shows
+(`state=sending`, `state=cancelled`), and `cancel` fails the run if the
+state is not the expected one. A frame is timed from the start of the request view's
 `render` to the end of its paint (a deferred canvas painted last), so
 present and vsync waits do not count. `bench:quit` exits. Memory: Windows
 `GetProcessMemoryInfo` (Working Set as RSS, Private Bytes recorded); Linux
@@ -78,7 +83,11 @@ app could not be measured; 2 is a usage error.
   milestone 3 it is lavapipe (software Vulkan): see `docs/gpui-notes.md`.
 - `frames while idle` is not zero: the URL input's cursor blinks.
 - If idle regresses, compare the tokio runtime flavor and worker count and
-  the GPUI rev before anything else.
+  the GPUI rev before anything else (`KERUX_BENCH_RUNTIME=current-thread`
+  or `multi-thread` switches the flavor without a rebuild; the report
+  notes it).
+- The first run after a build is slower (cold file cache): repeat a run
+  whose frame times look off before reading anything into it.
 
 ## Report
 

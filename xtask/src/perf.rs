@@ -327,6 +327,9 @@ fn idle(gui: &Path, wait: Duration, report: &mut Report) -> Result<(), String> {
         .ok_or("cannot read the app's memory")?;
     let stats = report.op(&mut app, "stats", "", OP_TIMEOUT);
     app.quit();
+    if let Ok(runtime) = std::env::var("KERUX_BENCH_RUNTIME") {
+        report.notes.push(format!("KERUX_BENCH_RUNTIME={runtime}"));
+    }
 
     let secs = wait.as_secs();
     report.lines.push(Line::checked(
@@ -427,13 +430,25 @@ fn frame_line(metric: &str, stats: &Reply, (gate_op, gate): (&str, &Reply)) -> L
 }
 
 fn start_server(report: &mut Report) -> Result<String, String> {
-    let addr = crate::server::spawn(0).map_err(|err| format!("bench-server: {err}"))?;
+    let addr = xtask::server::spawn(0).map_err(|err| format!("bench-server: {err}"))?;
     report.notes.push(format!("bench-server: http://{addr}"));
     Ok(format!("http://{addr}"))
 }
 
+/// The state an ack reports must be the one the op leads to; an ack in
+/// another state means the scenario did not measure what it says.
+fn expect_state(op: &str, reply: &Reply, expected: &str) -> Result<(), String> {
+    match reply.text("state") {
+        Some(state) if state != expected => Err(format!(
+            "`{op}` was acked in state `{state}`, not `{expected}`"
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Phase 0 milestone 5: `bench:send <url>/hang`, `bench:stats`,
-/// `bench:cancel`, `bench:stats`.
+/// `bench:cancel`, `bench:stats`. `send` and `cancel` are acked after the
+/// frame that shows their state is presented.
 fn cancel(gui: &Path, report: &mut Report) -> Result<(), String> {
     let base = start_server(report)?;
     let (mut app, _) = launch(gui)?;
@@ -458,6 +473,11 @@ fn cancel(gui: &Path, report: &mut Report) -> Result<(), String> {
     };
     let after = report.op(&mut app, "stats", "", OP_TIMEOUT);
     app.quit();
+    if let Ok(runtime) = std::env::var("KERUX_BENCH_RUNTIME") {
+        report.notes.push(format!("KERUX_BENCH_RUNTIME={runtime}"));
+    }
+    expect_state("send", &send, "sending")?;
+    expect_state("cancel", &cancel, "cancelled")?;
 
     report.lines.push(match cancel.latency() {
         Some(t) => Line::checked(
@@ -466,7 +486,7 @@ fn cancel(gui: &Path, report: &mut Report) -> Result<(), String> {
             "ms",
             budget::CANCEL_ACK_MS,
         )
-        .with_note("from writing `bench:cancel` to its ack"),
+        .with_note("from writing `bench:cancel` to the ack after the frame that shows it"),
         None => Line::skipped(
             "cancel shown",
             "ms",
@@ -605,6 +625,19 @@ mod tests {
         assert!(parse_args(&args(&["--scenario", "nope"])).is_err());
         assert!(parse_args(&args(&["--runs", "0"])).is_err());
         assert!(parse_args(&args(&["--scenario"])).is_err());
+    }
+
+    #[test]
+    fn acks_must_report_the_expected_state() {
+        let ack = |state: &str| Reply::Ack {
+            fields: vec![("state".to_owned(), state.to_owned())],
+            latency: Duration::from_millis(1),
+        };
+        assert!(expect_state("cancel", &ack("cancelled"), "cancelled").is_ok());
+        assert!(expect_state("cancel", &ack("received"), "cancelled").is_err());
+        // Skipped ops are reported as skipped, not as errors.
+        let skipped = Reply::Skipped(SkipReason::Unknown);
+        assert!(expect_state("cancel", &skipped, "cancelled").is_ok());
     }
 
     #[test]

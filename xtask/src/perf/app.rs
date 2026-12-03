@@ -67,6 +67,17 @@ impl Reply {
         }
     }
 
+    /// A text field of the ack.
+    pub fn text(&self, key: &str) -> Option<&str> {
+        match self {
+            Reply::Ack { fields, .. } => fields
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str()),
+            Reply::Skipped(_) => None,
+        }
+    }
+
     pub fn latency(&self) -> Option<Duration> {
         match self {
             Reply::Ack { latency, .. } => Some(*latency),
@@ -316,6 +327,8 @@ mod tests {
         assert_eq!(reply.field("frame_max_us"), Some(4211.0));
         assert_eq!(reply.field("state"), None);
         assert_eq!(reply.field("missing"), None);
+        assert_eq!(reply.text("state"), Some("sent"));
+        assert_eq!(reply.text("missing"), None);
         assert_eq!(Reply::Skipped(SkipReason::Unknown).field("x"), None);
     }
 }
