@@ -1,0 +1,33 @@
+name = "Get items"
+method = "GET"
+url = "{{base_url}}/json/{{size}}"
+query = [
+  { name = "page", value = "2" },
+  { name = "per_page", value = "50" },
+  { name = "debug", value = "true", enabled = false },
+]
+headers = [
+  { name = "Accept", value = "application/json" },
+  { name = "X-Api-Version", value = "{{api_version}}" },
+]
+
+[variables]
+size = "4096"
+
+[[asserts]]
+status = 200
+
+[[asserts]]
+header = "Content-Type"
+contains = "application/json"
+
+[[asserts]]
+jsonpath = "$[0].id"
+equals = 0
+
+[[asserts]]
+jsonpath = "$[0].tags"
+type = "array"
+
+[[asserts]]
+max_duration_ms = 500

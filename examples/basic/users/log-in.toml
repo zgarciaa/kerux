@@ -1,0 +1,15 @@
+name = "Log in"
+description = """
+Overrides the collection's Bearer auth. The password is a secret declared
+in the environment files: its value never appears in a file."""
+method = "POST"
+url = "{{base_url}}/echo"
+
+[auth]
+type = "basic"
+username = "ada"
+password = "{{admin_password}}"
+
+[[asserts]]
+jsonpath = "$.headers[?@[0] == 'authorization'][1]"
+contains = "Basic "

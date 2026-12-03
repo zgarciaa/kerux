@@ -1,0 +1,7 @@
+name = "Local"
+
+[variables]
+base_url = "http://127.0.0.1:8787"
+# Values live in the OS keychain.
+api_token = { secret = true }
+admin_password = { secret = true }

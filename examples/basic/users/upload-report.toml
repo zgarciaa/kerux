@@ -1,0 +1,17 @@
+name = "Upload report"
+method = "POST"
+url = "{{base_url}}/echo"
+
+[body]
+type = "multipart"
+parts = [
+  { name = "title", value = "Weekly report" },
+  { name = "report", file = "files/report.csv", content_type = "text/csv" },
+]
+
+[[asserts]]
+status = "2xx"
+
+[[asserts]]
+jsonpath = "$.body"
+contains = "Weekly report"
