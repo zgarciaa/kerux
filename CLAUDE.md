@@ -108,5 +108,12 @@ cargo xtask screenshot                       # [P2 m3] window captures per theme
   on Windows too.
 - Milestone results are recorded in their `mNN` file (*Results*) in a
   `docs:` commit, as in brizna.
-- Git: personal repo (`zgarciaa/kerux`, not created yet). Commits use the
-  repo-local identity (`zgarciaa`); push over SSH. Create or manage the GitHub repo, issues and milestones with `gh`.
+- Git: personal repo `zgarciaa/kerux`, public. Commits use the repo-local
+  identity (`zgarciaa`, GitHub noreply email, never a personal address);
+  push over SSH. `main` is protected
+  ([docs/repo-settings.md](docs/repo-settings.md)): no force push or
+  deletion for anyone; changes go through a PR with green CI (Windows,
+  Ubuntu, `deny`), merged by rebase only. The owner can bypass the PR rule;
+  push straight to `main` only when the owner says so (e.g. a `docs:`
+  results commit), otherwise work on a branch and open a PR. Contributor
+  rules: [CONTRIBUTING.md](CONTRIBUTING.md). Create or manage the GitHub repo, issues and milestones with `gh`.

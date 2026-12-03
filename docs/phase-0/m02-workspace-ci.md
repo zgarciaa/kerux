@@ -58,7 +58,7 @@ Done on 2026-12-02, in one session, except for macOS: CI is green on the
 GitHub runners for Windows, Ubuntu and `deny`, but the macOS job has not run
 yet (see below).
 
-**First CI run** ([46913929910](https://github.com/zgarciaa/kerux/actions/runs/46913929910),
+**First CI run** (run 46913929910,
 push of `5fe82d4`): `check (windows-latest)` 48 s, `check (ubuntu-latest)`
 48 s, `deny` 34 s, all green. `check (macos-latest)` was cancelled twice
 (the run and one re-run) after 15 minutes in the queue with "The job was not

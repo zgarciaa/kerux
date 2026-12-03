@@ -162,16 +162,22 @@ CI.
 ### CI
 
 - **Windows, Ubuntu and `deny`: green**
-  ([47158754932](https://github.com/zgarciaa/kerux/actions/runs/47158754932),
+  (run 47158754932,
   push of `a1ba8fe`, the 17 commits of milestones 4–7): `deny` 39 s,
   `check (ubuntu-latest)` 6 min 10 s, `check (windows-latest)` green.
 - **macOS: still open.**
-  [47158783542](https://github.com/zgarciaa/kerux/actions/runs/47158783542),
+  run 47158783542,
   started by hand for the gate, was cancelled after 15 minutes in the queue
   with "The job was not acquired by Runner of type hosted even after
   multiple attempts" (capacity constraints on macOS arm64 runners), the
-  third time since milestone 2. It is retried later on `macos-latest`
-  (owner, 2026-12-03); the criterion stays open until a run passes.
+  third time since milestone 2. A retry the same day (run 47186024335, on
+  `d0667c5`) failed the same way, the fourth. The criterion stays open until
+  a run passes; since the repo went public, `CI macOS` runs on every push
+  to `main` ([repository settings](../repo-settings.md)).
+
+The run ids above belong to the first, private repo, which was recreated
+before going public; the runs are gone and their results are the ones
+written here ([repository settings](../repo-settings.md#history)).
 
 ### Format
 
