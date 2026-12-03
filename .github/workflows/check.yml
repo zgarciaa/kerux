@@ -15,6 +15,7 @@ jobs:
   check:
     name: check (${{ inputs.os }})
     runs-on: ${{ inputs.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
 

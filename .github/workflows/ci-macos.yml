@@ -1,13 +1,20 @@
-# macOS runs apart from CI so that it never blocks it: hosted macOS runners
-# can go unassigned for lack of capacity (the job is then cancelled), and
-# while the repo is private their minutes count 10x. Since GPUI entered the
-# build (Phase 0, milestone 3) a run takes many minutes, so it runs by hand
-# only, at chosen points (before Gate 1); every push and pull request once
-# the repo is public (Q19).
+# macOS runs apart from CI so that it never blocks it, and it is not a
+# required check on main: hosted macOS arm64 runners can go unassigned for
+# lack of capacity, and the job is then cancelled after 15 minutes (four
+# times while the repo was private, the last at Gate 1). It runs on every
+# push to main and by hand, not on pull requests, so a PR never waits on a
+# macOS queue; a failure on main is fixed in a follow-up PR. If arm64
+# capacity keeps failing on the public repo, switch `os` to the Intel image
+# (`macos-15-intel`).
 name: CI macOS
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

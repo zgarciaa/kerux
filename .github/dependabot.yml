@@ -1,0 +1,15 @@
+# GitHub Actions only. Cargo dependencies are not updated by Dependabot:
+# adding or bumping one is discussed first (CONTRIBUTING.md), and GPUI is
+# pinned to an exact version whose bumps carry notes in docs/gpui-notes.md.
+# Security advisories for Cargo dependencies come from `cargo deny check`.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+    groups:
+      actions:
+        patterns: ["*"]
