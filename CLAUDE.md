@@ -12,8 +12,8 @@ milestones it cites, not the whole phase. Unsettled points are in
 one; follow its *Proposed* line and say so, or ask.
 
 Status: Phase 0 done. Milestone 2 (workspace, licenses, CI) done
-2026-12-02 (macOS CI green since 2026-12-03). Milestone 3 (GPUI window) done 2026-12-02:
-`kerux-gui` opens the Phase 0 window. Milestone 4 (measurement) done
+2026-12-02 (macOS CI green since 2026-12-03). Milestone 3 (GPUI window)
+done 2026-12-02: `kerux-gui` opens the Phase 0 window. Milestone 4 (measurement) done
 2026-12-02: `cargo xtask perf-bench` and `bench-server` work; the empty
 window's baseline is over the idle budget on every platform (see
 `docs/phase-0/m04-measurement.md`). Milestone 5 (async bridge) done

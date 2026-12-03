@@ -1,7 +1,7 @@
 # What this project takes from brizna
 
-[brizna](https://github.com/zgarciaa/brizna) (private, local folder
-`../terminal`) is the owner's Rust terminal. This project copies its way of
+[brizna](https://github.com/zgarciaa/brizna) (public since 2026-12-03;
+local folder `../terminal`) is the owner's Rust terminal. This project copies its way of
 working, not its code: brizna is Windows-only on raw D3D11 and ConPTY, with
 no async runtime, while this project is cross-platform on GPUI with tokio.
 
