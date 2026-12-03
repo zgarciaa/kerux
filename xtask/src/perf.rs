@@ -317,6 +317,12 @@ fn launch(gui: &Path) -> Result<(BenchApp, u64), String> {
 /// Memory samples taken for a reading: the largest of 5, 200 ms apart.
 const MEM_SAMPLES: usize = 5;
 const MEM_EVERY: Duration = Duration::from_millis(200);
+/// What the private line measures on this OS.
+const PRIVATE_NOTE: &str = if cfg!(windows) {
+    "private working set"
+} else {
+    "smaps_rollup Private_*"
+};
 
 fn idle(gui: &Path, wait: Duration, report: &mut Report) -> Result<(), String> {
     let (mut app, first_frame) = launch(gui)?;
@@ -332,17 +338,30 @@ fn idle(gui: &Path, wait: Duration, report: &mut Report) -> Result<(), String> {
     }
 
     let secs = wait.as_secs();
-    report.lines.push(Line::checked(
+    report.lines.push(
+        Line::checked(
+            format!("idle private ({secs} s)"),
+            mem.private as f64 / MIB,
+            "MiB",
+            budget::IDLE_PRIVATE_MIB,
+        )
+        .with_note(PRIVATE_NOTE),
+    );
+    report.lines.push(Line::info(
         format!("idle RSS ({secs} s)"),
         mem.rss as f64 / MIB,
         "MiB",
-        budget::IDLE_RSS_MIB,
     ));
-    report.lines.push(Line::info(
-        format!("idle private ({secs} s)"),
-        mem.private as f64 / MIB,
-        "MiB",
-    ));
+    if let Some(commit) = mem.commit {
+        report.lines.push(
+            Line::info(
+                format!("idle private bytes ({secs} s)"),
+                commit as f64 / MIB,
+                "MiB",
+            )
+            .with_note("committed, resident or not"),
+        );
+    }
     report.lines.push(Line::info(
         "first frame (this launch)",
         first_frame as f64,

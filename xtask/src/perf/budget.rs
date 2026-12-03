@@ -8,8 +8,10 @@ use std::fmt;
 
 pub const MIB: f64 = 1024.0 * 1024.0;
 
-/// Idle, one window: ≤ 60 MB RSS.
-pub const IDLE_RSS_MIB: Limit = Limit::AtMost(60.0);
+/// Idle, one window: ≤ 60 MB of private resident memory (private working
+/// set on Windows, `smaps_rollup` private on Linux). RSS is recorded next to
+/// it; Gate 1 moved the line off RSS (Phase 0 milestone 8).
+pub const IDLE_PRIVATE_MIB: Limit = Limit::AtMost(60.0);
 /// A 10 MB JSON response in the viewer: ≤ 150 MB RSS.
 pub const LARGE_JSON_RSS_MIB: Limit = Limit::AtMost(150.0);
 /// Cold start to a usable window, median of the launches: < 300 ms.
@@ -253,9 +255,14 @@ mod tests {
 
     #[test]
     fn idle_memory_over_budget_fails_the_run() {
-        // The strictest of several RSS samples is checked.
+        // The strictest of several samples is checked.
         let samples = [58.0, 61.5, 59.0];
-        let line = Line::checked("idle RSS", max(&samples).unwrap(), "MiB", IDLE_RSS_MIB);
+        let line = Line::checked(
+            "idle private",
+            max(&samples).unwrap(),
+            "MiB",
+            IDLE_PRIVATE_MIB,
+        );
         assert_eq!(line.verdict(), Verdict::Over);
         assert!(over_budget(&[line]));
     }
@@ -269,7 +276,7 @@ mod tests {
                 CANCEL_ACK_MS,
                 "op `cancel` not answered",
             ),
-            Line::info("idle private", 999.0, "MiB"),
+            Line::info("idle RSS", 999.0, "MiB"),
             Line::checked("binary", 12.0, "MiB", GUI_BINARY_MIB),
         ];
         assert_eq!(lines[0].verdict(), Verdict::Skipped);
@@ -286,7 +293,7 @@ mod tests {
     #[test]
     fn table_shows_verdicts() {
         let text = table(&[
-            Line::checked("idle RSS", 61.0, "MiB", IDLE_RSS_MIB),
+            Line::checked("idle private", 61.0, "MiB", IDLE_PRIVATE_MIB),
             Line::skipped("cancel ack", "ms", CANCEL_ACK_MS, "not answered"),
         ]);
         assert!(text.contains("OVER"));

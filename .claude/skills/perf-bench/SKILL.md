@@ -60,8 +60,13 @@ present of the next frame with the request state it shows
 state is not the expected one. A frame is timed from the start of the request view's
 `render` to the end of its paint (a deferred canvas painted last), so
 present and vsync waits do not count. `bench:quit` exits. Memory: Windows
-`GetProcessMemoryInfo` (Working Set as RSS, Private Bytes recorded); Linux
-`VmRSS` and `smaps_rollup` private; the largest of 5 samples 200 ms apart.
+`GetProcessMemoryInfo` with `PROCESS_MEMORY_COUNTERS_EX2` (private working
+set as "private", Working Set as RSS, Private Bytes recorded); Linux
+`smaps_rollup` private and `VmRSS`; the largest of 5 samples 200 ms apart.
+The idle line checks **private** memory, not RSS (Gate 1, Phase 0
+milestone 8): on Windows most of the RSS is system and GPU-driver DLL pages
+shared with other processes. On Linux `Private_*` also counts library pages
+that no other process maps (lavapipe's libLLVM on WSLg).
 Memory and sizes are MiB. Network scenarios start `bench-server` on
 127.0.0.1 inside the xtask. Exit code 1 means a budget was exceeded or the
 app could not be measured; 2 is a usage error.
@@ -77,7 +82,7 @@ after close vs before Send is recorded, not a budget line).
 
 | Metric | Budget |
 |---|---|
-| Idle, 1 window, 1 collection open | ≤ 60 MB RSS |
+| Idle, 1 window, 1 collection open | ≤ 60 MB private (RSS recorded) |
 | 10 MB JSON response in the viewer | ≤ 150 MB RSS |
 | Cold start to a usable window | < 300 ms (median of 20) |
 | Typing in the body editor | < 16 ms key → frame (p95) |

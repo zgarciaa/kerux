@@ -1,5 +1,7 @@
-//! Memory of a running process: RSS (Working Set on Windows) and private
-//! memory (Private Bytes on Windows, `smaps_rollup` private on Linux).
+//! Memory of a running process: RSS (Working Set on Windows), its private
+//! part (private working set on Windows, `smaps_rollup` private on Linux),
+//! which is the idle budget line, and on Windows the private commit
+//! (Private Bytes), recorded for context.
 
 use std::process::Child;
 
@@ -7,7 +9,12 @@ use std::process::Child;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Mem {
     pub rss: u64,
+    /// Resident pages no other process shares: Windows private working set
+    /// (Task Manager's "Memory" column), Linux `Private_*` of `smaps_rollup`.
     pub private: u64,
+    /// Windows Private Bytes (committed private memory, resident or not).
+    /// `None` on Linux.
+    pub commit: Option<u64>,
 }
 
 impl Mem {
@@ -16,6 +23,7 @@ impl Mem {
         Mem {
             rss: self.rss.max(other.rss),
             private: self.private.max(other.private),
+            commit: self.commit.max(other.commit),
         }
     }
 }
@@ -25,12 +33,13 @@ impl Mem {
 pub fn of(child: &Child) -> Option<Mem> {
     use std::os::windows::io::AsRawHandle as _;
     use windows_sys::Win32::System::ProcessStatus::{
-        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2,
     };
 
-    // SAFETY: `PROCESS_MEMORY_COUNTERS_EX` is plain data, valid when zeroed.
-    let mut counters: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
-    let size = u32::try_from(size_of::<PROCESS_MEMORY_COUNTERS_EX>()).ok()?;
+    // `_EX2` (Windows 10 1809 and later) adds the private working set.
+    // SAFETY: `PROCESS_MEMORY_COUNTERS_EX2` is plain data, valid when zeroed.
+    let mut counters: PROCESS_MEMORY_COUNTERS_EX2 = unsafe { std::mem::zeroed() };
+    let size = u32::try_from(size_of::<PROCESS_MEMORY_COUNTERS_EX2>()).ok()?;
     // SAFETY: the handle is the child's process handle, open with full access
     // while `child` lives; the pointer and size describe `counters`.
     let ok = unsafe {
@@ -42,7 +51,8 @@ pub fn of(child: &Child) -> Option<Mem> {
     };
     (ok != 0).then_some(Mem {
         rss: counters.WorkingSetSize as u64,
-        private: counters.PrivateUsage as u64,
+        private: counters.PrivateWorkingSetSize as u64,
+        commit: Some(counters.PrivateUsage as u64),
     })
 }
 
@@ -55,6 +65,7 @@ pub fn of(child: &Child) -> Option<Mem> {
     Some(Mem {
         rss: vm_rss(&status)?,
         private: smaps_private(&rollup)?,
+        commit: None,
     })
 }
 
@@ -115,13 +126,19 @@ mod tests {
         let a = Mem {
             rss: 10,
             private: 5,
+            commit: Some(9),
         };
-        let b = Mem { rss: 8, private: 7 };
+        let b = Mem {
+            rss: 8,
+            private: 7,
+            commit: Some(11),
+        };
         assert_eq!(
             a.max(b),
             Mem {
                 rss: 10,
-                private: 7
+                private: 7,
+                commit: Some(11),
             }
         );
     }
