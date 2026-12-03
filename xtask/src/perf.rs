@@ -6,11 +6,14 @@
 //! (see `kerux_gui::bench`), drives it with `bench:<op>` lines on stdin,
 //! samples its memory and prints the result against the budget. It exits 1
 //! when a value is over budget. Ops the app does not answer yet are reported
-//! as `skipped`, never as failures.
+//! as `skipped`, never as failures. `cli-overhead` launches no window: it
+//! times curl (and, from Phase 1 milestone 14, `kerux run`) against
+//! bench-server.
 
 mod app;
 mod budget;
 mod mem;
+mod overhead;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -30,17 +33,18 @@ scenarios:
   size         release binary sizes
   cancel       a request to /hang is cancelled (Phase 0 milestone 5)
   large-json   a 10 MB JSON response opens and scrolls (Phase 0 milestone 6)
+  cli-overhead per request, 1,000 requests to /echo vs curl (Phase 1 milestone 2)
 
 options:
   --no-build      reuse the release binaries already built
-  --runs <n>      launches for `startup` (one more, uncounted, warms up)
+  --runs <n>      launches for `startup` (default 20), timed runs for
+                  `cli-overhead` (default 5); one more, uncounted, warms up
   --idle-secs <s> seconds without input before the idle sample (default 30)
 
 Exit code 1: a value is over budget (or the app could not be measured).";
 
 /// Scenarios of later milestones, from the `perf-bench` skill.
 const LATER: &[(&str, &str)] = &[
-    ("cli-overhead", "Phase 1 milestone 2"),
     ("collection", "Phase 2 milestone 2"),
     ("typing", "Phase 2 milestone 2"),
     ("history", "Phase 2 milestone 2"),
@@ -53,6 +57,7 @@ enum Scenario {
     Size,
     Cancel,
     LargeJson,
+    CliOverhead,
 }
 
 impl Scenario {
@@ -63,6 +68,7 @@ impl Scenario {
             Scenario::Size => "size",
             Scenario::Cancel => "cancel",
             Scenario::LargeJson => "large-json",
+            Scenario::CliOverhead => "cli-overhead",
         }
     }
 }
@@ -71,7 +77,8 @@ impl Scenario {
 struct Options {
     scenario: Scenario,
     build: bool,
-    runs: usize,
+    /// `--runs`; each scenario has its own default.
+    runs: Option<usize>,
     idle: Duration,
 }
 
@@ -86,7 +93,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
     let mut options = Options {
         scenario: Scenario::Idle,
         build: true,
-        runs: 20,
+        runs: None,
         idle: Duration::from_secs(30),
     };
     let mut it = args.iter();
@@ -103,6 +110,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
                     "size" => Scenario::Size,
                     "cancel" => Scenario::Cancel,
                     "large-json" => Scenario::LargeJson,
+                    "cli-overhead" => Scenario::CliOverhead,
                     other => {
                         return LATER
                             .iter()
@@ -113,11 +121,13 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
                 };
             }
             "--runs" => {
-                options.runs = value()?
-                    .parse()
-                    .ok()
-                    .filter(|&n| n > 0)
-                    .ok_or("--runs takes a positive number")?;
+                options.runs = Some(
+                    value()?
+                        .parse()
+                        .ok()
+                        .filter(|&n| n > 0)
+                        .ok_or("--runs takes a positive number")?,
+                );
             }
             "--idle-secs" => {
                 let secs = value()?
@@ -213,6 +223,12 @@ impl Report {
 
 fn run(options: &Options) -> Result<Report, String> {
     let scenario = options.scenario;
+    if scenario == Scenario::CliOverhead {
+        // curl needs no build; milestone 14 builds kerux-cli here.
+        let mut report = Report::new(scenario);
+        cli_overhead(options.runs.unwrap_or(5), &mut report)?;
+        return Ok(report);
+    }
     let mut packages = vec!["kerux-gui"];
     if scenario == Scenario::Size {
         packages.push("kerux-cli");
@@ -232,10 +248,11 @@ fn run(options: &Options) -> Result<Report, String> {
     report.notes.push(format!("binary: {}", gui.display()));
     match scenario {
         Scenario::Idle => idle(&gui, options.idle, &mut report)?,
-        Scenario::Startup => startup(&gui, options.runs, &mut report)?,
+        Scenario::Startup => startup(&gui, options.runs.unwrap_or(20), &mut report)?,
         Scenario::Size => size(&release, &mut report)?,
         Scenario::Cancel => cancel(&gui, &mut report)?,
         Scenario::LargeJson => large_json(&gui, &mut report)?,
+        Scenario::CliOverhead => unreachable!("measured above, without the GUI"),
     }
     Ok(report)
 }
@@ -640,6 +657,49 @@ fn large_json(gui: &Path, report: &mut Report) -> Result<(), String> {
     Ok(())
 }
 
+/// Phase 1 milestone 2: `runs` timed curl invocations (plus one warm-up)
+/// of [`overhead::REQUESTS`] requests each to `/echo`. The `kerux run` side
+/// and the overhead line land with `kerux run` in milestone 14.
+fn cli_overhead(runs: usize, report: &mut Report) -> Result<(), String> {
+    const CURL: &str = "curl";
+    let n = overhead::REQUESTS;
+    let base = start_server(report)?;
+    report
+        .notes
+        .push(format!("curl: {}", overhead::version(CURL)?));
+    let config = overhead::ConfigFile::write(&format!("{base}/echo"), n)?;
+    overhead::run(CURL, &config, n)?;
+    let mut totals = Vec::with_capacity(runs);
+    for _ in 0..runs {
+        totals.push(overhead::run(CURL, &config, n)?.as_secs_f64() * 1000.0);
+    }
+    let list: Vec<String> = totals.iter().map(|ms| format!("{ms:.0}")).collect();
+    report.notes.push(format!(
+        "{runs} runs of {n} requests over one connection, startup included (ms): {}",
+        list.join(" ")
+    ));
+    let median = budget::median(&totals).expect("runs > 0");
+    let max = budget::max(&totals).expect("runs > 0");
+    // Mean per request in microseconds: a few tenths of a millisecond.
+    let per_request = |total_ms: f64| total_ms * 1000.0 / n as f64;
+    report.lines.push(
+        Line::info("curl, mean per request", per_request(median), "us")
+            .with_note(format!("median of {runs} runs")),
+    );
+    report.lines.push(Line::info(
+        "curl, mean per request, slowest run",
+        per_request(max),
+        "us",
+    ));
+    report.lines.push(Line::skipped(
+        "kerux run overhead per request",
+        "ms",
+        budget::CLI_OVERHEAD_MS,
+        "`kerux run` lands in Phase 1 milestone 14",
+    ));
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -655,7 +715,7 @@ mod tests {
             Ok(Parsed::Run(Options {
                 scenario: Scenario::Idle,
                 build: true,
-                runs: 20,
+                runs: None,
                 idle: Duration::from_secs(30),
             }))
         );
@@ -677,7 +737,7 @@ mod tests {
             Ok(Parsed::Run(Options {
                 scenario: Scenario::Startup,
                 build: false,
-                runs: 5,
+                runs: Some(5),
                 idle: Duration::from_secs(3),
             }))
         );
@@ -689,6 +749,14 @@ mod tests {
             parse_args(&args(&["--scenario", "typing"])),
             Ok(Parsed::Later("typing", "Phase 2 milestone 2"))
         );
+        assert!(matches!(
+            parse_args(&args(&["--scenario", "cli-overhead"])),
+            Ok(Parsed::Run(Options {
+                scenario: Scenario::CliOverhead,
+                runs: None,
+                ..
+            }))
+        ));
         assert!(parse_args(&args(&["--scenario", "nope"])).is_err());
         assert!(parse_args(&args(&["--runs", "0"])).is_err());
         assert!(parse_args(&args(&["--scenario"])).is_err());

@@ -23,6 +23,9 @@ pub const GUI_BINARY_MIB: Limit = Limit::Below(40.0);
 pub const FRAME_MS: Limit = Limit::Below(16.0);
 /// The UI shows a cancel within 50 ms (Phase 0 gate).
 pub const CANCEL_ACK_MS: Limit = Limit::AtMost(50.0);
+/// `kerux run` vs curl, mean per request over 1,000 requests on one
+/// connection, startup paid once on each side: < 5 ms (Q8).
+pub const CLI_OVERHEAD_MS: Limit = Limit::Below(5.0);
 
 /// A budget line's limit.
 #[derive(Clone, Copy, Debug, PartialEq)]
