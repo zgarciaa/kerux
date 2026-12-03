@@ -7,11 +7,15 @@ description = "Every part of spec v1 once, against bench-server."
 order = [
   "get-items.toml",
   "users/",
+  "admin/",
 ]
 
 [variables]
 base_url = "http://127.0.0.1:8787"
 api_version = "v1"
+# A secret of the collection, shared by every environment. A runner reads it
+# from KERUX_SECRET_API_KEY.
+api_key = { secret = true }
 
 # Inherited by every request that does not set its own auth.
 [auth]

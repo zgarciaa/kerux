@@ -30,4 +30,20 @@ jsonpath = "$[0].tags"
 type = "array"
 
 [[asserts]]
+jsonpath = "$[1].id"
+gt = 0
+
+[[asserts]]
+jsonpath = "$[1].id"
+ge = 1
+
+[[asserts]]
+jsonpath = "$[0].score"
+lt = 1000
+
+[[asserts]]
+jsonpath = "$[0].score"
+le = 999.99
+
+[[asserts]]
 max_duration_ms = 500

@@ -1,0 +1,19 @@
+name = "Send note"
+method = "POST"
+url = "{{base_url}}/echo"
+
+[body]
+type = "text"
+content = '''
+# Note
+
+Sent from {{area}}.
+'''
+content_type = "text/markdown; charset=utf-8"
+
+[[asserts]]
+status = "200-299"
+
+[[asserts]]
+jsonpath = "$.body"
+not_equals = ""
