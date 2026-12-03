@@ -12,8 +12,10 @@ benchmark, interprets it and reports it.
 (`docs/phase-0/m04-measurement.md`): `idle`, `startup`, `size`, `cancel` and
 `large-json` run. `cancel` measures since milestone 5
 (`docs/phase-0/m05-async-bridge.md`), `large-json` since milestone 6
-(`docs/phase-0/m06-large-response.md`); the later scenarios print that
-they land later and measure nothing. Never improvise a
+(`docs/phase-0/m06-large-response.md`). `cli-overhead` measures the curl
+side since Phase 1 milestone 2 (`docs/phase-1/m02-measurement.md`); its
+`kerux run` line is `skipped` until Phase 1 milestone 14. The later
+scenarios print that they land later and measure nothing. Never improvise a
 measurement the xtask does not make.
 
 ## Run
@@ -28,7 +30,8 @@ cargo xtask perf-bench --scenario size         # release binary sizes
 cargo xtask perf-bench --scenario cancel       # P0 m5: cancel a hung request, frames
 $env:KERUX_BENCH_RUNTIME = "multi-thread"      # bench mode only: engine runtime with 2 workers (default current-thread)
 cargo xtask perf-bench --scenario large-json   # P0 m6: 10 MB JSON, RSS and frames
-cargo xtask perf-bench --scenario cli-overhead # P1 m2: per request vs curl
+cargo xtask perf-bench --scenario cli-overhead # P1 m2: per request vs curl (kerux side from P1 m14)
+cargo xtask perf-bench --scenario cli-overhead --runs 10
 cargo xtask perf-bench --scenario collection   # P2 m2: idle with a 500-request collection
 cargo xtask perf-bench --scenario typing       # P2 m2: key -> frame p50 / p95 / max
 cargo xtask perf-bench --scenario history      # P2 m2: 10k entries, first page, memory back
