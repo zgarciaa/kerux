@@ -52,6 +52,12 @@ basic/
 │   ├── upload-report.toml
 │   ├── log-in.toml
 │   └── delete-user.toml
+├── admin/                  a folder with its own auth: the other body types
+│   ├── folder.toml
+│   ├── import-items.toml
+│   ├── send-note.toml
+│   ├── update-settings.toml
+│   └── upload-archive.toml
 ├── environments/
 │   ├── local.toml          an environment
 │   └── ci.toml
@@ -112,6 +118,7 @@ trailing slash (`"users/"`), in display order, mixed.
 order = [
   "get-items.toml",
   "users/",
+  "admin/",
 ]
 ```
 
@@ -145,6 +152,7 @@ description = "Every part of spec v1 once, against bench-server."
 order = [
   "get-items.toml",
   "users/",
+  "admin/",
 ]
 
 [variables]

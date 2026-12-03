@@ -1,0 +1,23 @@
+name = "Upload archive"
+method = "POST"
+url = "{{base_url}}/echo"
+
+# The same key, sent as a query parameter instead of a header.
+[auth]
+type = "api_key"
+name = "api_key"
+value = "{{api_key}}"
+in = "query"
+
+[body]
+type = "file"
+path = "files/report.csv"
+content_type = "text/csv"
+
+[[asserts]]
+jsonpath = "$.uri"
+contains = "api_key="
+
+[[asserts]]
+jsonpath = "$.body"
+contains = "week,requests,failures"
