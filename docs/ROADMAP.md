@@ -60,7 +60,7 @@ is available ([Q4](open-questions.md#q4)).
 | WebSocket (Phase 4) | tokio-tungstenite | |
 | gRPC (Phase 4) | tonic + prost-reflect | `.proto` parsed at runtime with `protox` (pure Rust, no `protoc`) |
 | JS scripts (Phase 3) | rquickjs (QuickJS-NG) | Behind the `ScriptEngine` trait; Boa behind a feature flag |
-| Collection format | serde + YAML or TOML | **Decided in Phase 0** ([milestone 7](phase-0/m07-collection-format.md)). `serde_yaml` is archived (2024): a YAML choice needs a maintained fork |
+| Collection format | **TOML** (`toml_edit`, serde) | Decided in Phase 0 [milestone 7](phase-0/m07-collection-format.md) ([ADR 0001](adr/0001-collection-format.md)); [spec v1](collection-format.md). Saving edits the file, so comments survive |
 | JSONPath | serde_json_path | RFC 9535 |
 | Secrets | keyring | Mock credential store in tests; keychain → `KERUX_SECRET_<NAME>` env var, for CI ([Q11](open-questions.md#q11)) |
 | History | rusqlite (SQLite, bundled) | Migrations through `PRAGMA user_version` |
@@ -138,7 +138,6 @@ marketplace. "No" is written down here when a request comes in.
 | Platform differences | CI on the three platforms from day one |
 | Linux numbers from WSLg are not native Linux numbers | Record the GPU backend in every result; re-measure on native Linux before v0.1 ([Q4](open-questions.md#q4)) |
 | The JS engine inflates RAM | Runtime on demand, limits per script (Phase 3) |
-| YAML crate ecosystem (`serde_yaml` archived) | Part of the format decision criteria |
 | Scope creep and burnout | Small MVP; releases every 4–6 weeks from v0.1 on ([Q18](open-questions.md#q18)); "no" written here |
 
 ## Status

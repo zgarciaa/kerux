@@ -19,8 +19,13 @@ window's baseline is over the idle budget on every platform (see
 `docs/phase-0/m04-measurement.md`). Milestone 5 (async bridge) done
 2026-12-03: `HttpClient` in `core`, `HttpEngine` (reqwest + rustls,
 current-thread tokio on the engine thread) in `http`, Send / Cancel in the
-window; `storage`, `script`, `import` and `cli` are still empty skeletons.
-Next: milestone 6 (large response viewer); milestone 7 can run in parallel.
+window. Milestone 6 (large response viewer) done 2026-12-03: JSON line
+index in `core::view::json`, virtualized viewer; `large-json` within budget
+on Windows, RSS over on WSLg (its idle baseline already is). Milestone 7
+(collection format) done 2026-12-03: **TOML**, spec v1 in
+`docs/collection-format.md`, ADR 0001, `examples/basic/`. `script`,
+`import` and `cli` are still empty skeletons; `storage` has only the
+round-trip test. Next: milestone 8 (gate round); Phase 1 can start (Q3).
 
 ## Hard rules
 

@@ -17,7 +17,8 @@ URL, params, headers, body, auth, asserts, variables), `Environment`,
 ## Design
 
 - `serde` derives live in `core` (serde is not an implementation crate); the
-  file format crate (YAML or TOML) lives in `storage`.
+  file format crate (`toml_edit`, [ADR 0001](../adr/0001-collection-format.md))
+  lives in `storage`.
 - Ids: a request is identified by its path inside the collection; moves and
   renames are path changes handled by [milestone 6](m06-storage-write.md).
 - Unknown future fields: rejected in v1 (`deny_unknown_fields`), so a newer

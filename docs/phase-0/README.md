@@ -39,8 +39,8 @@ Out of scope: collections in the UI, environments, auth, storage, the CLI.
 | 3 | [GPUI window](m03-window.md) | M | gui | Done 2026-12-02 |
 | 4 | [Measurement first](m04-measurement.md) | M | xtask | Done 2026-12-02 |
 | 5 | [Async bridge and cancellation](m05-async-bridge.md) | M | core, http, gui | Done 2026-12-03 |
-| 6 | [Large response viewer](m06-large-response.md) | M | core, gui | Proposed |
-| 7 | [Collection format decision](m07-collection-format.md) | M | core, storage | Proposed |
+| 6 | [Large response viewer](m06-large-response.md) | M | core, gui | Done 2026-12-03 |
+| 7 | [Collection format decision](m07-collection-format.md) | M | core, storage | Done 2026-12-03 (TOML) |
 | 8 | [Gate round](m08-gate.md) | S | — | Proposed |
 
 Milestones 2 → 3 → 4 → 5 → 6 → 8 depend on each other (the critical path).

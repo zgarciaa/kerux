@@ -23,7 +23,7 @@ folder's `order` list ([Q12](../open-questions.md#q12)). Done when:
 
 - File names come from request names with the slug rule of spec v1;
   collisions get a numeric suffix.
-- If the chosen format keeps comments (`toml_edit`-style), saving edits the
+- The format keeps comments (`toml_edit`, [ADR 0001](../adr/0001-collection-format.md)): saving edits the
   existing document instead of re-serializing it, so the user's comments
   survive.
 - Delete is permanent in `core` commands (tests, CLI); the GUI passes a

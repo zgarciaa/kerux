@@ -207,6 +207,41 @@ Learned in milestone 5 (`crates/gui/src/request_view.rs`,
 - `InputState::set_value(text, window, cx)` (from `gpui-base`) sets the URL
   input from code; the bench's `send <url>` op uses it.
 
+## Response viewer
+
+Learned in milestone 6 (`crates/gui/src/response_viewer.rs`,
+`crates/gui/src/request_view.rs`).
+
+- `uniform_list(id, count, cx.processor(|this, range, window, cx| ..))`
+  asks for the elements of the visible `range` only and measures one item
+  to size them all, so every line must have the same height (the viewer
+  sets `h(mono_font_size * 1.5)`). `.track_scroll(&UniformListScrollHandle)`
+  gives programmatic scrolling. With 960k items the list costs nothing
+  beyond the ~30 visible lines.
+- `UniformListScrollHandle::scroll_to_item(ix, ScrollStrategy)` is deferred
+  to the list's next layout; called from the view's `render` it applies in
+  the same frame. `window.request_animation_frame()` from `render` asks for
+  one more frame (the bench's stepped scroll uses both).
+- `StyledText::new(text).with_highlights(iter of (Range, HighlightStyle))`
+  colors byte ranges of one line; the ranges must fall on character
+  boundaries (debug-asserted). The monospace font is
+  `theme.mono_font_family` / `theme.mono_font_size`, set on a parent div and
+  inherited by the list.
+- `cx.background_spawn(future)` (the `AppContext` trait, also on
+  `AsyncApp`) runs a `Send` future on GPUI's background executor; awaiting
+  it from a `cx.spawn` task brings the result back to the main thread. The
+  viewer moves its `Formatter` into each background step and back out, so
+  no lock is needed. In GPUI tests `run_until_parked` runs background tasks
+  too.
+- `gpui_kit::component::button::Button` has `.ghost()` for a quiet button;
+  `cx.listener(|this, _, window, cx| ..)` works as its `on_click`.
+- A window capture for reviews (Q27) works on Windows with `PrintWindow`
+  and `PW_RENDERFULLCONTENT` (2): it captures the Direct3D content of the
+  Kerux window even when it is behind other windows. Copying the screen
+  region instead captures whatever covers the window, and
+  `SetForegroundWindow` from another process is refused by Windows' focus
+  rules.
+
 ## For later milestones
 
 - **Milestone 4 (done):** the WSLg GPU path is lavapipe (above). Measuring

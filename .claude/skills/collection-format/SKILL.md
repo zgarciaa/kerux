@@ -8,10 +8,11 @@ description: Change or extend the on-disk collection format (request files, fold
 Collections are files people commit to Git, so the format is a public
 contract: a change that loses data on save or produces noisy diffs is a bug.
 
-**Status:** the format (YAML or TOML) and spec v1 are decided in Phase 0
-milestone 7 (`docs/phase-0/m07-collection-format.md`); the reader and writer
-land in Phase 1 milestones 3, 5 and 6. Until spec v1 exists, there is no
-format to change: say so.
+**Status:** TOML, spec v1 (Phase 0 milestone 7,
+`docs/phase-0/m07-collection-format.md`). The model, reader and writer land
+in Phase 1 milestones 3, 5 and 6; until they exist, a format change touches
+the spec, `examples/` and `crates/storage/tests/examples.rs` (round trip,
+key order, order lists) only, and steps 4–5 below wait for them.
 
 ## Where things live
 
