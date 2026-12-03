@@ -1,0 +1,4 @@
+//! View models: what the GUI renders, computed here so that it is tested
+//! without a UI and shared with any other front end.
+
+pub mod json;

@@ -6,5 +6,6 @@
 //! arch-check` enforces that rule.
 
 pub mod http;
+pub mod view;
 
 pub use http::{Canceller, HttpClient, HttpError, PreparedRequest, RequestHandle, Response};
