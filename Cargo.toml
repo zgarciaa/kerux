@@ -10,15 +10,30 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
-# Workspace crates are added here (`kerux-core = { path = "crates/core" }`)
-# when a crate first uses them: cargo warns on unused path dependencies.
+# Workspace crates are added here when a crate first uses them: cargo warns
+# on unused path dependencies.
+kerux-core = { path = "crates/core" }
+kerux-http = { path = "crates/http" }
+# Dev-dependency only: `xtask::server` (bench-server) for the tests that need
+# a local HTTP server.
+xtask = { path = "xtask" }
 
 # xtask only: reads `cargo metadata` for `arch-check`.
 serde_json = "1"
 
+# tokio: kerux-http's engine runtime, and xtask's bench-server.
+tokio = { version = "1", default-features = false, features = ["rt", "net"] }
+
+# HTTP client (kerux-http). rustls only, no OpenSSL; the crypto provider is
+# ring, already in the tree through GPUI, instead of reqwest's default
+# aws-lc-rs. Certificates are checked against the OS store
+# (rustls-platform-verifier, through `rustls-no-provider`). HTTP/1 only in
+# Phase 0; HTTP/2 and proxies are decided in Phase 1.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
 # xtask only: `bench-server`, the local HTTP server of perf-bench and of the
 # tests that need one (dev-only, never in a shipped binary).
-tokio = { version = "1", default-features = false, features = ["rt", "net"] }
 hyper = { version = "1", default-features = false, features = ["server", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 http-body-util = "0.1"

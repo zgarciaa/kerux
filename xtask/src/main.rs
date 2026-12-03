@@ -2,7 +2,8 @@
 
 mod arch;
 mod perf;
-mod server;
+
+use xtask::server;
 
 use std::process::ExitCode;
 
