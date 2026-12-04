@@ -45,8 +45,13 @@ Windows, 16 ms on WSL (`perf-bench --scenario load-collection`). Milestone
 create, rename, move, reorder, delete), `kerux_core::slug` (NFC via
 `icu_normalizer`), a `Revision` per file for conflicts; `storage` edits
 files with a three-way `toml_edit` merge, writes atomically, golden files
-in `crates/storage/tests/golden/`. Next: Phase 1 milestone 7 (methods,
-params and headers); Phase 2 after Phase 1's exit.
+in `crates/storage/tests/golden/`. Milestone 7 (methods, params and
+headers) done 2026-12-04: `kerux_core::prepare` (query encoded once),
+`SendOptions` (timeout, redirects; not in the file, Q28 proposed), the
+engine follows redirects itself, proxies from the environment and the
+system; `bench-server` has `/redirect/<n>`, `/redirect-to` and a local
+proxy (`server::spawn_proxy`). Next: Phase 1 milestone 8 (request bodies);
+Phase 2 after Phase 1's exit.
 
 ## Hard rules
 
@@ -106,7 +111,7 @@ cargo run -p kerux-gui                       # [P0 m3]
 cargo xtask perf-bench                       # [P0 m4] idle RSS vs budget
 cargo xtask perf-bench --scenario startup    # [P0 m4] 20 launches, median / max
 cargo xtask perf-bench --scenario size       # [P0 m4] release binary size
-cargo xtask bench-server --port 8787         # [P0 m4] local server: /hang, /json/<bytes>, /echo
+cargo xtask bench-server --port 8787         # [P0 m4] local server: /hang, /json/<bytes>, /echo, /redirect/<n>, /redirect-to
 cargo xtask perf-bench --scenario cancel     # [P0 m5]
 cargo xtask perf-bench --scenario large-json # [P0 m6] 10 MB JSON
 cargo xtask perf-bench --scenario cli-overhead   # [P1 m2] vs curl
