@@ -110,12 +110,18 @@ impl HttpClient for HttpEngine {
     fn send(&self, request: PreparedRequest) -> RequestHandle {
         let client = self.client.clone();
         let body_cap = self.body_cap;
+        // The timeout runs from now: building the client on the first
+        // request counts against it.
+        let deadline = request
+            .options
+            .timeout
+            .map(|limit| (tokio::time::Instant::now() + limit, limit));
         let task = self.runtime.spawn(async move {
             let client = match client.get_or_init(build_client) {
                 Ok(client) => client.clone(),
                 Err(why) => return Err(HttpError::Engine(why.clone())),
             };
-            execute(&client, request, body_cap).await
+            execute(&client, request, body_cap, deadline).await
         });
         let abort = task.abort_handle();
         RequestHandle::new(
@@ -158,14 +164,16 @@ fn build_client() -> Result<reqwest::Client, String> {
         .map_err(|err| format!("cannot build the HTTP client: {}", chain(&err)))
 }
 
-/// Sends `request` within its timeout.
+/// Sends `request`, failing with [`HttpError::Timeout`] at `deadline` (its
+/// timeout, counted from `send`).
 async fn execute(
     client: &reqwest::Client,
     request: PreparedRequest,
     body_cap: usize,
+    deadline: Option<(tokio::time::Instant, std::time::Duration)>,
 ) -> Result<Response, HttpError> {
-    match request.options.timeout {
-        Some(limit) => tokio::time::timeout(limit, exchange(client, request, body_cap))
+    match deadline {
+        Some((at, limit)) => tokio::time::timeout_at(at, exchange(client, request, body_cap))
             .await
             .unwrap_or(Err(HttpError::Timeout(limit))),
         None => exchange(client, request, body_cap).await,
