@@ -40,8 +40,13 @@ v1 (`admin/` folder). Milestone 4 (variables) done 2026-12-03:
 done 2026-12-03: `Storage` trait in `core`, `kerux_storage::FolderStorage`;
 a bad file is an `Item::Broken` with path, line and column (a bad
 `folder.toml` breaks its whole folder); 1,000 requests load in 118 ms on
-Windows, 16 ms on WSL (`perf-bench --scenario load-collection`). Next:
-Phase 1 milestone 6 (write collections); Phase 2 after Phase 1's exit.
+Windows, 16 ms on WSL (`perf-bench --scenario load-collection`). Milestone
+6 (write collections) done 2026-12-04: `kerux_core::commands` (save,
+create, rename, move, reorder, delete), `kerux_core::slug` (NFC via
+`icu_normalizer`), a `Revision` per file for conflicts; `storage` edits
+files with a three-way `toml_edit` merge, writes atomically, golden files
+in `crates/storage/tests/golden/`. Next: Phase 1 milestone 7 (methods,
+params and headers); Phase 2 after Phase 1's exit.
 
 ## Hard rules
 
