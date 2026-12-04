@@ -36,8 +36,12 @@ derives with `deny_unknown_fields`, spec rules checked on load,
 credentials print `***`; `examples/basic/` now covers every part of spec
 v1 (`admin/` folder). Milestone 4 (variables) done 2026-12-03:
 `kerux_core::vars` (`Scope`, `Resolver`, `\{{` escapes, 64-level limit,
-`SecretStore` stubbed by `NoSecrets`). Next: Phase 1 milestone 5 (read
-collections from disk); Phase 2 after Phase 1's exit.
+`SecretStore` stubbed by `NoSecrets`). Milestone 5 (read collections)
+done 2026-12-03: `Storage` trait in `core`, `kerux_storage::FolderStorage`;
+a bad file is an `Item::Broken` with path, line and column (a bad
+`folder.toml` breaks its whole folder); 1,000 requests load in 118 ms on
+Windows, 16 ms on WSL (`perf-bench --scenario load-collection`). Next:
+Phase 1 milestone 6 (write collections); Phase 2 after Phase 1's exit.
 
 ## Hard rules
 
