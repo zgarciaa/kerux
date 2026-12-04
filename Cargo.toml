@@ -44,8 +44,11 @@ toml = { version = "1", default-features = false, features = ["std", "serde", "p
 # ring, already in the tree through GPUI, instead of reqwest's default
 # aws-lc-rs. Certificates are checked against the OS store
 # (rustls-platform-verifier, through `rustls-no-provider`). HTTP/1 only in
-# Phase 0; HTTP/2 and proxies are decided in Phase 1.
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
+# Phase 0; HTTP/2 is decided in Phase 1. Proxies: `HTTP(S)_PROXY`,
+# `ALL_PROXY` and `NO_PROXY` always; `system-proxy` adds the Windows and
+# macOS settings: windows-registry 0.4 is already in the tree; on macOS it
+# adds system-configuration 0.7 next to GPUI's 0.6 (approved 2026-12-04).
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 # xtask only: `bench-server`, the local HTTP server of perf-bench and of the
