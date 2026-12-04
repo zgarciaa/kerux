@@ -95,6 +95,8 @@ fn collection(
                 },
             ),
         ]),
+        broken_environments: BTreeMap::new(),
+        warnings: Vec::new(),
     }
 }
 

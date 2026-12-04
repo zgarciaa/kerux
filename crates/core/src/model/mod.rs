@@ -12,10 +12,13 @@
 //!
 //! [`Collection`] is the loaded tree. A request or folder is identified by
 //! its path inside the collection (`users/create-user.toml`, `users/`), not
-//! by its display name: renaming or moving one changes its path.
+//! by its display name: renaming or moving one changes its path. A file
+//! that does not load stays in the tree as an [`Item::Broken`] with its
+//! [`FileError`], so the rest of the collection is usable.
 
 mod assert;
 mod auth;
+mod problem;
 mod request;
 mod variables;
 
@@ -26,6 +29,7 @@ use serde::{Deserialize, Deserializer};
 
 pub use assert::{Assert, AssertValue, HeaderCheck, JsonCheck, JsonType, Number, StatusMatch};
 pub use auth::{ApiKeyLocation, Auth, Sensitive};
+pub use problem::{FileError, Position, Warning};
 pub use request::{Body, Method, Param, Part, PartContent, Request};
 pub use variables::{SecretRef, Variable, VariableDecls, Variables, is_valid_name};
 
@@ -129,8 +133,8 @@ impl fmt::Display for CollectionId {
     }
 }
 
-/// A loaded collection: its file, its tree and its environments. Built by
-/// the `Storage` implementation (Phase 1, milestone 5).
+/// A loaded collection: its file, its tree and its environments, with what
+/// did not load. Built by a [`Storage`](crate::storage::Storage).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Collection {
     pub file: CollectionFile,
@@ -138,6 +142,11 @@ pub struct Collection {
     pub items: Vec<Item>,
     /// By file stem (`ci` for `environments/ci.toml`).
     pub environments: BTreeMap<String, Environment>,
+    /// Environment files that did not load, by file stem. They are not in
+    /// `environments`, so they cannot be selected.
+    pub broken_environments: BTreeMap<String, FileError>,
+    /// Files that load but should be fixed, in the order they were found.
+    pub warnings: Vec<Warning>,
 }
 
 /// An entry of a folder or of the top level.
@@ -145,6 +154,27 @@ pub struct Collection {
 pub enum Item {
     Request(RequestEntry),
     Folder(Folder),
+    /// A request file, or a folder's `folder.toml`, that did not load.
+    Broken(BrokenEntry),
+}
+
+/// A request or folder whose file did not load. It keeps its place in the
+/// tree so that it can be shown and fixed. A broken folder's entries are
+/// not loaded: without its variables and auth they would resolve to the
+/// wrong values, so none of them can be sent until `folder.toml` is fixed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BrokenEntry {
+    pub kind: EntryKind,
+    /// The name on disk: `create-user.toml`, or `users` for a folder.
+    pub name: String,
+    pub error: FileError,
+}
+
+/// Whether an entry is a request file or a folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryKind {
+    Request,
+    Folder,
 }
 
 /// A request file and its parsed contents.
@@ -175,9 +205,26 @@ impl Folder {
 impl Item {
     /// The entry's name in an `order` list: `create-user.toml` or `users/`.
     pub fn order_name(&self) -> String {
+        match self.kind() {
+            EntryKind::Request => self.disk_name().to_owned(),
+            EntryKind::Folder => format!("{}/", self.disk_name()),
+        }
+    }
+
+    /// The entry's name on disk: `create-user.toml` or `users`.
+    pub fn disk_name(&self) -> &str {
         match self {
-            Item::Request(entry) => entry.file_name.clone(),
-            Item::Folder(folder) => format!("{}/", folder.dir_name),
+            Item::Request(entry) => &entry.file_name,
+            Item::Folder(folder) => &folder.dir_name,
+            Item::Broken(entry) => &entry.name,
+        }
+    }
+
+    pub fn kind(&self) -> EntryKind {
+        match self {
+            Item::Request(_) => EntryKind::Request,
+            Item::Folder(_) => EntryKind::Folder,
+            Item::Broken(entry) => entry.kind,
         }
     }
 }
@@ -213,7 +260,8 @@ impl Collection {
         None
     }
 
-    /// Every request with its path, depth first in display order.
+    /// Every request that loaded, with its path, depth first in display
+    /// order. Broken entries are left out: see [`Collection::errors`].
     pub fn requests(&self) -> Vec<(String, &Request)> {
         fn walk<'a>(items: &'a [Item], prefix: &str, out: &mut Vec<(String, &'a Request)>) {
             for item in items {
@@ -224,11 +272,30 @@ impl Collection {
                     Item::Folder(folder) => {
                         walk(&folder.items, &format!("{prefix}{}/", folder.dir_name), out);
                     }
+                    Item::Broken(_) => {}
                 }
             }
         }
         let mut out = Vec::new();
         walk(&self.items, "", &mut out);
+        out
+    }
+
+    /// Every file that did not load: the broken entries of the tree, depth
+    /// first in display order, then the broken environments.
+    pub fn errors(&self) -> Vec<&FileError> {
+        fn walk<'a>(items: &'a [Item], out: &mut Vec<&'a FileError>) {
+            for item in items {
+                match item {
+                    Item::Request(_) => {}
+                    Item::Folder(folder) => walk(&folder.items, out),
+                    Item::Broken(entry) => out.push(&entry.error),
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.items, &mut out);
+        out.extend(self.broken_environments.values());
         out
     }
 }
@@ -343,6 +410,8 @@ mod tests {
                     variables: secret,
                 },
             )]),
+            broken_environments: BTreeMap::new(),
+            warnings: Vec::new(),
         }
     }
 
@@ -408,6 +477,69 @@ mod tests {
         assert_eq!(admin.name(), "Admin");
         assert_eq!(collection.items[0].order_name(), "get-items.toml");
         assert_eq!(collection.items[1].order_name(), "users/");
+    }
+
+    #[test]
+    fn broken_entries_are_listed_as_errors_not_as_requests() {
+        let mut collection = collection();
+        let Item::Folder(users) = &mut collection.items[1] else {
+            panic!("users is a folder");
+        };
+        users.items.insert(
+            0,
+            Item::Broken(BrokenEntry {
+                kind: EntryKind::Request,
+                name: "bad.toml".into(),
+                error: FileError::new("users/bad.toml", "expected `=`"),
+            }),
+        );
+        collection.items.push(Item::Broken(BrokenEntry {
+            kind: EntryKind::Folder,
+            name: "admin".into(),
+            error: FileError::new("admin/folder.toml", "unknown field `nmae`"),
+        }));
+        collection.broken_environments.insert(
+            "prod".into(),
+            FileError::new("environments/prod.toml", "bad"),
+        );
+
+        assert_eq!(
+            users_order_names(&collection),
+            ["bad.toml", "log-in.toml", "admin/"]
+        );
+        assert_eq!(collection.items[2].order_name(), "admin/");
+        assert_eq!(collection.items[2].disk_name(), "admin");
+        assert_eq!(collection.items[2].kind(), EntryKind::Folder);
+        assert!(collection.request("users/bad.toml").is_none());
+        let paths: Vec<String> = collection.requests().into_iter().map(|(p, _)| p).collect();
+        assert_eq!(
+            paths,
+            [
+                "get-items.toml",
+                "users/log-in.toml",
+                "users/admin/purge.toml"
+            ]
+        );
+        let errors: Vec<&str> = collection
+            .errors()
+            .into_iter()
+            .map(|e| e.path.as_str())
+            .collect();
+        assert_eq!(
+            errors,
+            [
+                "users/bad.toml",
+                "admin/folder.toml",
+                "environments/prod.toml"
+            ]
+        );
+    }
+
+    fn users_order_names(collection: &Collection) -> Vec<String> {
+        let Item::Folder(users) = &collection.items[1] else {
+            panic!("users is a folder");
+        };
+        users.items.iter().map(Item::order_name).collect()
     }
 
     #[test]

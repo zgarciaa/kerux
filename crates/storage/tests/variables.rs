@@ -82,6 +82,8 @@ fn load() -> Collection {
         file,
         items: items(&dir, true),
         environments,
+        broken_environments: BTreeMap::new(),
+        warnings: Vec::new(),
     }
 }
 
