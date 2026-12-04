@@ -6,6 +6,7 @@
 
 use std::fmt;
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -13,7 +14,8 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 /// A request ready to go on the wire: variables resolved, the query string
-/// encoded into `url`, auth applied. [`crate::prepare`] builds it from a
+/// encoded into `url`, the body encoded with its `Content-Type`, auth
+/// applied. [`crate::prepare`] builds it from a
 /// request file; the CLI and the GUI never build one by hand.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PreparedRequest {
@@ -23,9 +25,105 @@ pub struct PreparedRequest {
     pub url: String,
     /// In order; a name may repeat.
     pub headers: Vec<(String, String)>,
-    /// Empty: no body.
-    pub body: Vec<u8>,
+    pub body: RequestBody,
     pub options: SendOptions,
+}
+
+/// The bytes of a request body, in order: bytes encoded by
+/// [`crate::prepare`] and files the client reads while it sends them, so a
+/// large file is streamed rather than held. A body with no chunks is no
+/// body.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RequestBody {
+    /// No two [`BodyChunk::Bytes`] in a row.
+    chunks: Vec<BodyChunk>,
+}
+
+/// A piece of a [`RequestBody`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BodyChunk {
+    Bytes(Vec<u8>),
+    /// The whole file, read when the request is sent. A file that cannot be
+    /// opened fails the request with [`HttpError::BodyFile`].
+    File(PathBuf),
+}
+
+impl RequestBody {
+    /// A body of `bytes` (an empty body, not no body, when `bytes` is
+    /// empty).
+    pub fn bytes(bytes: impl Into<Vec<u8>>) -> Self {
+        RequestBody {
+            chunks: vec![BodyChunk::Bytes(bytes.into())],
+        }
+    }
+
+    /// A body that is the file at `path`.
+    pub fn file(path: impl Into<PathBuf>) -> Self {
+        RequestBody {
+            chunks: vec![BodyChunk::File(path.into())],
+        }
+    }
+
+    /// `chunks` in order; adjacent bytes are joined.
+    pub fn from_chunks(chunks: impl IntoIterator<Item = BodyChunk>) -> Self {
+        let mut body = RequestBody::default();
+        for chunk in chunks {
+            body.push(chunk);
+        }
+        body
+    }
+
+    /// Appends `chunk`, joining it to the last one if both are bytes.
+    pub fn push(&mut self, chunk: BodyChunk) {
+        match (self.chunks.last_mut(), chunk) {
+            (Some(BodyChunk::Bytes(last)), BodyChunk::Bytes(more)) => last.extend(more),
+            (_, chunk) => self.chunks.push(chunk),
+        }
+    }
+
+    /// Appends `bytes`.
+    pub fn push_bytes(&mut self, bytes: &[u8]) {
+        match self.chunks.last_mut() {
+            Some(BodyChunk::Bytes(last)) => last.extend_from_slice(bytes),
+            _ => self.chunks.push(BodyChunk::Bytes(bytes.to_vec())),
+        }
+    }
+
+    /// No chunks: the request has no body.
+    pub fn is_none(&self) -> bool {
+        self.chunks.is_empty()
+    }
+
+    pub fn chunks(&self) -> &[BodyChunk] {
+        &self.chunks
+    }
+
+    pub fn into_chunks(self) -> Vec<BodyChunk> {
+        self.chunks
+    }
+
+    /// The files the body reads, in order.
+    pub fn files(&self) -> impl Iterator<Item = &Path> {
+        self.chunks.iter().filter_map(|chunk| match chunk {
+            BodyChunk::File(path) => Some(path.as_path()),
+            BodyChunk::Bytes(_) => None,
+        })
+    }
+
+    /// The whole body when it holds no file; `None` if it reads one.
+    pub fn as_bytes(&self) -> Option<&[u8]> {
+        match self.chunks.as_slice() {
+            [] => Some(&[]),
+            [BodyChunk::Bytes(bytes)] => Some(bytes),
+            _ => None,
+        }
+    }
+}
+
+impl From<Vec<u8>> for RequestBody {
+    fn from(bytes: Vec<u8>) -> Self {
+        RequestBody::bytes(bytes)
+    }
 }
 
 /// How a request is sent: not part of the request file
@@ -114,6 +212,9 @@ pub enum HttpError {
     Timeout(Duration),
     /// A redirect came after following [`Redirects::Follow`]'s `max`.
     TooManyRedirects { max: u32 },
+    /// A file of the body could not be opened or read: `path` as the
+    /// request names it (resolved against the collection folder).
+    BodyFile { path: PathBuf, reason: String },
     /// Connecting, TLS, writing the request or reading the response failed.
     Network(String),
     /// The client failed: its engine stopped or a request task panicked.
@@ -128,6 +229,9 @@ impl fmt::Display for HttpError {
             HttpError::Timeout(after) => write!(f, "timed out after {after:?}"),
             HttpError::TooManyRedirects { max } => {
                 write!(f, "too many redirects (more than {max})")
+            }
+            HttpError::BodyFile { path, reason } => {
+                write!(f, "cannot read body file `{}`: {reason}", path.display())
             }
             HttpError::Network(why) => write!(f, "network error: {why}"),
             HttpError::Engine(why) => write!(f, "HTTP engine error: {why}"),
@@ -326,6 +430,30 @@ mod tests {
             counter.fetch_add(1, Ordering::SeqCst);
         });
         (handle, aborts)
+    }
+
+    #[test]
+    fn request_bodies_join_adjacent_bytes() {
+        let body = RequestBody::from_chunks([
+            BodyChunk::Bytes(b"a".to_vec()),
+            BodyChunk::Bytes(b"b".to_vec()),
+            BodyChunk::File("f".into()),
+            BodyChunk::Bytes(b"c".to_vec()),
+        ]);
+        assert_eq!(
+            body.chunks(),
+            [
+                BodyChunk::Bytes(b"ab".to_vec()),
+                BodyChunk::File("f".into()),
+                BodyChunk::Bytes(b"c".to_vec()),
+            ]
+        );
+        assert_eq!(body.files().collect::<Vec<_>>(), [Path::new("f")]);
+        assert_eq!(body.as_bytes(), None);
+        assert_eq!(RequestBody::bytes("xy").as_bytes(), Some(&b"xy"[..]));
+        assert!(RequestBody::default().is_none());
+        assert_eq!(RequestBody::default().as_bytes(), Some(&b""[..]));
+        assert!(!RequestBody::bytes("").is_none());
     }
 
     #[test]

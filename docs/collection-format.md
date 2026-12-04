@@ -270,10 +270,24 @@ size = "4096"
   a multi-line basic string (`"""`) with escapes instead.
 - `json` bodies are not reformatted or validated on save; the GUI warns
   when one is not valid JSON.
-- A `Content-Type` in `headers` overrides the default of every type.
+- A `Content-Type` in `headers` overrides the default of every type. For
+  `multipart`, a `multipart/…` type written without a `boundary` parameter
+  gets the generated boundary appended, so the body stays readable.
+- `form` fields are sent as `name=value` pairs joined with `&`, names and
+  values encoded like query values (every byte but `A-Z a-z 0-9 - . _ ~`
+  becomes `%XX`; a space is `%20`, a `+` is `%2B`). An empty value keeps its
+  `=`. Disabled fields are not sent.
 - A **part** is an inline table with `name` and either `value` (a text
   part) or `file` (a file part, sent with its file name), an optional
   `content_type` and an optional `enabled = false`.
+- `multipart` bodies follow RFC 7578. A text part has no `Content-Type`
+  unless it sets one; a file part is sent with `filename` (the last segment
+  of its path) and `application/octet-stream` unless it sets one. In `name`
+  and `filename`, `"`, CR and LF are sent as `%22`, `%0D` and `%0A`, as
+  browsers do; other characters, non-ASCII included, as UTF-8.
+- Files (`file` bodies and file parts) are sent byte for byte, as they are
+  on disk when the request is sent; variables in them are not resolved.
+  Every body is sent with a `Content-Length`.
 
 ```toml
 [body]

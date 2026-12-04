@@ -17,8 +17,8 @@ pub mod view;
 
 pub use commands::{CommandError, Commands};
 pub use http::{
-    Canceller, DEFAULT_MAX_REDIRECTS, DEFAULT_TIMEOUT, HttpClient, HttpError, MAX_BODY_BYTES,
-    PreparedRequest, Redirects, RequestHandle, Response, SendOptions,
+    BodyChunk, Canceller, DEFAULT_MAX_REDIRECTS, DEFAULT_TIMEOUT, HttpClient, HttpError,
+    MAX_BODY_BYTES, PreparedRequest, Redirects, RequestBody, RequestHandle, Response, SendOptions,
 };
 pub use prepare::{prepare, prepare_request};
 pub use storage::{Expect, FileRef, OpenError, Storage, Trash, WriteError};

@@ -16,6 +16,7 @@ mod template;
 
 use std::error::Error;
 use std::fmt;
+use std::path::Path;
 
 use crate::model::{
     Collection, CollectionId, Request, SecretRef, Variable, VariableDecls, Variables,
@@ -197,6 +198,11 @@ impl<'a> Scope<'a> {
 
     pub fn collection_id(&self) -> &'a CollectionId {
         &self.collection.file.id
+    }
+
+    /// The collection folder: body file paths are relative to it.
+    pub fn root(&self) -> &'a Path {
+        &self.collection.root
     }
 
     /// The active environment's file stem.
