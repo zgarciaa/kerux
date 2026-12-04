@@ -37,7 +37,7 @@ cargo xtask perf-bench --scenario load-collection  # P1 m5: load a generated 1,0
 cargo xtask perf-bench --scenario collection   # P2 m2: idle with a 500-request collection
 cargo xtask perf-bench --scenario typing       # P2 m2: key -> frame p50 / p95 / max
 cargo xtask perf-bench --scenario history      # P2 m2: 10k entries, first page, memory back
-cargo xtask bench-server --port 8787           # the local server alone: /hang, /json/<bytes>, /echo, /redirect/<n>, /redirect-to
+cargo xtask bench-server --port 8787           # the local server alone: /hang, /json/<bytes>, /echo, /sink, /redirect/<n>, /redirect-to
 ```
 
 The release build uses fat LTO and takes minutes; on this machine build with
