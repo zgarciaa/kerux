@@ -328,10 +328,33 @@ request files and environment files.
   `"42"`.
 - `{{name}}` in any string value (URL, params, headers, body content, auth
   fields, other variables) is replaced by the variable's value when the
-  request is sent. Text in `{{ }}` that is not a valid name is sent as
-  written. A variable may use other variables; a cycle is an error.
+  request is sent. That covers the names and values of params, headers,
+  form fields and parts, part and body file paths and `content_type`.
+  Text in `{{ }}` that is not exactly a valid name is sent as written:
+  `{{ name }}`, `{{}}`.
 - Precedence ([Q10](open-questions.md#q10)): CLI `--var` > request > folder
   (innermost first) > environment > collection.
+- A variable may use other variables, looked up with the same precedence,
+  up to 64 levels deep. A cycle (`a = "{{b}}"` with `b = "{{a}}"`, or
+  `a = "{{a}}"`) is an error that names it. A secret's value is used as is:
+  `{{` in it is not resolved.
+- `\{{` is an escape: one backslash right before `{{` is dropped and the
+  braces are sent as text, so `\{{name}}` is sent as `{{name}}`. Two or
+  more backslashes are sent as written and the variable is resolved, so a
+  JSON `\\` before a variable keeps working. In a TOML basic string
+  (`"…"`) the backslash itself is written `\\`; literal strings (`'…'`,
+  `'''…'''`) need no escaping.
+- A name that no scope defines is an error that lists every missing name
+  and where it is used, and the request is not sent; `kerux run
+  --allow-unresolved` sends `{{name}}` as written instead. Disabled params,
+  fields and parts are not resolved, so a missing name in one is no error.
+
+```toml
+[variables]
+host = "127.0.0.1:8787"
+base_url = "http://{{host}}"   # http://127.0.0.1:8787
+example = '\{{host}}'          # {{host}}, not resolved
+```
 
 A **secret** is a variable whose value lives outside the files:
 

@@ -186,19 +186,29 @@ impl Collection {
     /// The request at `path`, relative to the collection folder with `/`
     /// separators: `get-items.toml`, `users/create-user.toml`.
     pub fn request(&self, path: &str) -> Option<&Request> {
+        self.request_with_folders(path).map(|(_, request)| request)
+    }
+
+    /// The request at `path` and the folders that contain it, outermost
+    /// first: what its variables and inherited auth come from.
+    pub fn request_with_folders(&self, path: &str) -> Option<(Vec<&Folder>, &Request)> {
         let mut items = &self.items;
+        let mut folders = Vec::new();
         let mut parts = path.split('/').peekable();
         while let Some(part) = parts.next() {
             if parts.peek().is_none() {
-                return items.iter().find_map(|item| match item {
+                let request = items.iter().find_map(|item| match item {
                     Item::Request(entry) if entry.file_name == part => Some(&entry.request),
                     _ => None,
-                });
+                })?;
+                return Some((folders, request));
             }
-            items = items.iter().find_map(|item| match item {
-                Item::Folder(folder) if folder.dir_name == part => Some(&folder.items),
+            let folder = items.iter().find_map(|item| match item {
+                Item::Folder(folder) if folder.dir_name == part => Some(folder),
                 _ => None,
             })?;
+            folders.push(folder);
+            items = &folder.items;
         }
         None
     }
@@ -361,6 +371,19 @@ mod tests {
         ] {
             assert!(collection.request(missing).is_none(), "{missing:?}");
         }
+        let (folders, purge) = collection
+            .request_with_folders("users/admin/purge.toml")
+            .unwrap();
+        assert_eq!(purge.name, "Purge");
+        let dirs: Vec<&str> = folders.iter().map(|f| f.dir_name.as_str()).collect();
+        assert_eq!(dirs, ["users", "admin"]);
+        assert!(
+            collection
+                .request_with_folders("get-items.toml")
+                .unwrap()
+                .0
+                .is_empty()
+        );
         let paths: Vec<String> = collection.requests().into_iter().map(|(p, _)| p).collect();
         assert_eq!(
             paths,

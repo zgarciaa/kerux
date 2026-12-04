@@ -2,12 +2,17 @@ name = "Send note"
 method = "POST"
 url = "{{base_url}}/echo"
 
+[variables]
+# A variable that uses another: area comes from admin/folder.toml.
+signature = "the {{area}} team"
+
 [body]
 type = "text"
 content = '''
 # Note
 
-Sent from {{area}}.
+Sent from {{area}} by {{signature}}.
+Write \{{area}} to send the braces as text.
 '''
 content_type = "text/markdown; charset=utf-8"
 

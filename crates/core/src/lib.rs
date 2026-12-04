@@ -7,6 +7,7 @@
 
 pub mod http;
 pub mod model;
+pub mod vars;
 pub mod view;
 
 pub use http::{
