@@ -34,8 +34,10 @@ ms per request), the `kerux run` side is `skipped` until milestone 14.
 Milestone 3 (collection model) done 2026-12-03: `kerux_core::model`, serde
 derives with `deny_unknown_fields`, spec rules checked on load,
 credentials print `***`; `examples/basic/` now covers every part of spec
-v1 (`admin/` folder). Next: Phase 1 milestone 4 (variables); Phase 2 after
-Phase 1's exit.
+v1 (`admin/` folder). Milestone 4 (variables) done 2026-12-03:
+`kerux_core::vars` (`Scope`, `Resolver`, `\{{` escapes, 64-level limit,
+`SecretStore` stubbed by `NoSecrets`). Next: Phase 1 milestone 5 (read
+collections from disk); Phase 2 after Phase 1's exit.
 
 ## Hard rules
 
