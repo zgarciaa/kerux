@@ -12,6 +12,12 @@
 //! settings share one client and its connection pool. Proxies come from
 //! `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`, then from the
 //! Windows or macOS system settings.
+//!
+//! Bodies arrive encoded by `core` as bytes and files; the files are
+//! checked before the request goes out and streamed while it is sent
+//! (`body`), so a large upload is never held in memory.
+
+mod body;
 
 use std::io;
 use std::sync::{Arc, OnceLock};
@@ -22,7 +28,7 @@ use kerux_core::{
     HttpClient, HttpError, MAX_BODY_BYTES, PreparedRequest, Redirects, RequestHandle, Response,
 };
 use reqwest::header::{
-    AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, LOCATION,
+    AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HeaderValue, LOCATION,
     PROXY_AUTHORIZATION, TRANSFER_ENCODING, WWW_AUTHENTICATE,
 };
 use reqwest::{Method, StatusCode, Url};
@@ -183,24 +189,34 @@ async fn execute(
 /// Sends `request`, follows its redirects, and reads the last response.
 async fn exchange(
     client: &reqwest::Client,
-    request: PreparedRequest,
+    mut request: PreparedRequest,
     body_cap: usize,
 ) -> Result<Response, HttpError> {
     let redirects = request.options.redirects;
+    // Files are checked before anything is sent: a missing one fails here.
+    let mut body = body::Plan::check(std::mem::take(&mut request.body)).await?;
+    // Without its body, so each hop can clone it; the body is opened anew
+    // for each request that sends it.
     let mut current = build(client, request)?;
 
     let started = Instant::now();
     let mut followed = 0;
     let mut response = loop {
-        // A byte body clones cheaply (shared bytes); 307 and 308 send it
-        // again.
-        let next = match redirects {
-            Redirects::Follow { .. } => current.try_clone(),
-            Redirects::Manual => None,
-        };
+        let mut sending = current
+            .try_clone()
+            .expect("a request without a body clones");
+        if let Some(body) = &body {
+            // Set even when it is 0, as curl does for an empty body; hyper
+            // would send none. A Content-Length the request sets is kept.
+            sending
+                .headers_mut()
+                .entry(CONTENT_LENGTH)
+                .or_insert_with(|| HeaderValue::from(body.len()));
+            *sending.body_mut() = Some(body.open().await?);
+        }
         let from = current.url().clone();
-        let response = client.execute(current).await.map_err(error)?;
-        let (Redirects::Follow { max }, Some(mut next)) = (redirects, next) else {
+        let response = client.execute(sending).await.map_err(error)?;
+        let Redirects::Follow { max } = redirects else {
             break response;
         };
         let Some(location) = redirect_target(&response, &from) else {
@@ -210,8 +226,9 @@ async fn exchange(
             return Err(HttpError::TooManyRedirects { max });
         }
         followed += 1;
-        redirect(&mut next, response.status(), &from, location);
-        current = next;
+        if !redirect(&mut current, response.status(), &from, location) {
+            body = None;
+        }
     };
 
     let status = response.status().as_u16();
@@ -251,8 +268,8 @@ async fn exchange(
     })
 }
 
-/// The request as reqwest takes it: headers appended in order (repeated
-/// names are sent as separate headers).
+/// The request as reqwest takes it, without its body (`exchange` adds it):
+/// headers appended in order (repeated names are sent as separate headers).
 fn build(
     client: &reqwest::Client,
     request: PreparedRequest,
@@ -264,9 +281,6 @@ fn build(
     let mut builder = client.request(method, url);
     for (name, value) in &request.headers {
         builder = builder.header(name, value);
-    }
-    if !request.body.is_empty() {
-        builder = builder.body(request.body);
     }
     builder.build().map_err(error)
 }
@@ -284,12 +298,13 @@ fn redirect_target(response: &reqwest::Response, from: &Url) -> Option<Url> {
     matches!(target.scheme(), "http" | "https").then_some(target)
 }
 
-/// Turns `next` (a copy of the request that got `status`) into the request
-/// to `to`, as browsers do (Fetch standard): a `303`, or a `301` or `302`
-/// to a `POST`, becomes a `GET` without its body (`HEAD` stays `HEAD`);
-/// `307` and `308` keep the method and the body. Credentials and cookies
-/// are not sent to another origin.
-fn redirect(next: &mut reqwest::Request, status: StatusCode, from: &Url, to: Url) {
+/// Turns `next` (the request that got `status`, without its body) into the
+/// request to `to`, as browsers do (Fetch standard): a `303`, or a `301` or
+/// `302` to a `POST`, becomes a `GET` without its body (`HEAD` stays
+/// `HEAD`); `307` and `308` keep the method and the body. Credentials and
+/// cookies are not sent to another origin. Returns whether the body is
+/// still sent.
+fn redirect(next: &mut reqwest::Request, status: StatusCode, from: &Url, to: Url) -> bool {
     let method = next.method();
     let to_get = match status.as_u16() {
         301 | 302 => method == Method::POST,
@@ -298,7 +313,6 @@ fn redirect(next: &mut reqwest::Request, status: StatusCode, from: &Url, to: Url
     };
     if to_get {
         *next.method_mut() = Method::GET;
-        *next.body_mut() = None;
         let headers = next.headers_mut();
         for name in [
             CONTENT_TYPE,
@@ -316,6 +330,7 @@ fn redirect(next: &mut reqwest::Request, status: StatusCode, from: &Url, to: Url
         }
     }
     *next.url_mut() = to;
+    !to_get
 }
 
 fn error(err: reqwest::Error) -> HttpError {

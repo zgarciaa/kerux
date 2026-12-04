@@ -13,8 +13,8 @@ use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
 use kerux_core::model::{
-    Auth, Collection, CollectionFile, CollectionId, Item, Method, Param, Request, RequestEntry,
-    Revision, SPEC_VERSION, Variable, Variables,
+    Auth, Body, Collection, CollectionFile, CollectionId, Item, Method, Param, Request,
+    RequestEntry, Revision, SPEC_VERSION, Variable, Variables,
 };
 use kerux_core::vars::{NoSecrets, OnUnresolved, Scope};
 use kerux_core::{
@@ -281,13 +281,11 @@ fn redirects_change_the_method_as_browsers_do() {
     let after = |method: &str, status: u16| {
         let mut req = request(method, "{{base_url}}/redirect/1");
         req.query = vec![Param::new("status", status.to_string())];
-        let mut prepared = prepare(req, addr, SendOptions::default());
-        // Bodies are milestone 8: set one by hand.
-        prepared
-            .headers
-            .push(("Content-Type".into(), "text/plain".into()));
-        prepared.body = b"hello".to_vec();
-        let echo = echo(&engine, prepared);
+        req.body = Some(Body::Text {
+            content: "hello".into(),
+            content_type: Some("text/plain".into()),
+        });
+        let echo = echo(&engine, prepare(req, addr, SendOptions::default()));
         let content_type = echo["headers"]
             .as_array()
             .unwrap()

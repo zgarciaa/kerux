@@ -50,6 +50,11 @@ toml = { version = "1", default-features = false, features = ["std", "serde", "p
 # adds system-configuration 0.7 next to GPUI's 0.6 (approved 2026-12-04).
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# kerux-http: request bodies that read files while they are sent
+# (`reqwest::Body::wrap`). Both already in the tree through reqwest and hyper
+# (approved 2026-12-04).
+http-body = "1"
+bytes = { version = "1", default-features = false, features = ["std"] }
 
 # xtask only: `bench-server`, the local HTTP server of perf-bench and of the
 # tests that need one (dev-only, never in a shipped binary).
