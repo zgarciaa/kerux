@@ -50,8 +50,13 @@ headers) done 2026-12-04: `kerux_core::prepare` (query encoded once),
 `SendOptions` (timeout, redirects; not in the file, Q28 proposed), the
 engine follows redirects itself, proxies from the environment and the
 system; `bench-server` has `/redirect/<n>`, `/redirect-to` and a local
-proxy (`server::spawn_proxy`). Next: Phase 1 milestone 8 (request bodies);
-Phase 2 after Phase 1's exit.
+proxy (`server::spawn_proxy`). Milestone 8 (request bodies) done
+2026-12-04: `prepare` encodes every body type into a `RequestBody` of
+bytes and file chunks (paths resolved against `Scope::root`), the engine
+checks files first (`HttpError::BodyFile`) and streams them with a
+`Content-Length` (100 MiB: peak RSS +2–4 MiB); `bench-server` has `/sink`
+and `/echo`'s `body_hex`. Next: Phase 1 milestone 9 (Basic, Bearer and API
+key auth); Phase 2 after Phase 1's exit.
 
 ## Hard rules
 
@@ -111,7 +116,7 @@ cargo run -p kerux-gui                       # [P0 m3]
 cargo xtask perf-bench                       # [P0 m4] idle RSS vs budget
 cargo xtask perf-bench --scenario startup    # [P0 m4] 20 launches, median / max
 cargo xtask perf-bench --scenario size       # [P0 m4] release binary size
-cargo xtask bench-server --port 8787         # [P0 m4] local server: /hang, /json/<bytes>, /echo, /redirect/<n>, /redirect-to
+cargo xtask bench-server --port 8787         # [P0 m4] local server: /hang, /json/<bytes>, /echo, /sink, /redirect/<n>, /redirect-to
 cargo xtask perf-bench --scenario cancel     # [P0 m5]
 cargo xtask perf-bench --scenario large-json # [P0 m6] 10 MB JSON
 cargo xtask perf-bench --scenario cli-overhead   # [P1 m2] vs curl
