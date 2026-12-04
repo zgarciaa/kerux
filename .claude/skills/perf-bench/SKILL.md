@@ -14,7 +14,8 @@ benchmark, interprets it and reports it.
 (`docs/phase-0/m05-async-bridge.md`), `large-json` since milestone 6
 (`docs/phase-0/m06-large-response.md`). `cli-overhead` measures the curl
 side since Phase 1 milestone 2 (`docs/phase-1/m02-measurement.md`); its
-`kerux run` line is `skipped` until Phase 1 milestone 14. The later
+`kerux run` line is `skipped` until Phase 1 milestone 14. `load-collection`
+measures since Phase 1 milestone 5 (`docs/phase-1/m05-storage-read.md`). The later
 scenarios print that they land later and measure nothing. Never improvise a
 measurement the xtask does not make.
 
@@ -32,6 +33,7 @@ $env:KERUX_BENCH_RUNTIME = "multi-thread"      # bench mode only: engine runtime
 cargo xtask perf-bench --scenario large-json   # P0 m6: 10 MB JSON, RSS and frames
 cargo xtask perf-bench --scenario cli-overhead # P1 m2: per request vs curl (kerux side from P1 m14)
 cargo xtask perf-bench --scenario cli-overhead --runs 10
+cargo xtask perf-bench --scenario load-collection  # P1 m5: load a generated 1,000-request collection, < 200 ms
 cargo xtask perf-bench --scenario collection   # P2 m2: idle with a 500-request collection
 cargo xtask perf-bench --scenario typing       # P2 m2: key -> frame p50 / p95 / max
 cargo xtask perf-bench --scenario history      # P2 m2: 10k entries, first page, memory back
@@ -81,6 +83,14 @@ lines=<n> layout=pretty|raw` (the body is fully indexed).
 `bench:close` drops the response, after which memory is sampled again (RSS
 after close vs before Send is recorded, not a budget line).
 
+`load-collection` launches no window: it generates a collection of 1,000
+requests (`xtask::fixtures::collection`, 20 folders of 50) in
+`<target>/perf/`, builds `kerux-storage`'s `load-collection` example in
+release, and that process loads it once to warm the file cache and then
+`--runs` times (default 20). The median is checked against 200 ms, a
+milestone criterion rather than a roadmap budget row; the run fails if the
+collection does not load whole (1,000 requests, no errors or warnings).
+
 ## Interpret
 
 | Metric | Budget |
@@ -92,6 +102,10 @@ after close vs before Send is recorded, not a budget line).
 | Release GUI binary | < 40 MB |
 | Overhead per request vs curl | < 5 ms |
 | Longest frame while loading, scrolling, folding, cancelling | < 16 ms |
+
+Not in the roadmap's budget: loading 1,000 requests from disk < 200 ms
+(Phase 1 milestone 5; it becomes a budget row only if Phase 2 needs it).
+On Windows most of that time is opening files, not parsing (≈ 7× WSL's).
 
 - On WSLg, the GPU path (Vulkan via `dzn`, or a software rasterizer) moves
   RAM and startup a lot; always report which one ran. As of Phase 0

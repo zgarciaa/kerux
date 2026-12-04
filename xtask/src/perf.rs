@@ -8,7 +8,8 @@
 //! when a value is over budget. Ops the app does not answer yet are reported
 //! as `skipped`, never as failures. `cli-overhead` launches no window: it
 //! times curl (and, from Phase 1 milestone 14, `kerux run`) against
-//! bench-server.
+//! bench-server. `load-collection` launches no window either: it times
+//! `kerux-storage` loading a generated collection.
 
 mod app;
 mod budget;
@@ -34,11 +35,13 @@ scenarios:
   cancel       a request to /hang is cancelled (Phase 0 milestone 5)
   large-json   a 10 MB JSON response opens and scrolls (Phase 0 milestone 6)
   cli-overhead per request, 1,000 requests to /echo vs curl (Phase 1 milestone 2)
+  load-collection  loading a generated 1,000-request collection (Phase 1 milestone 5)
 
 options:
   --no-build      reuse the release binaries already built
   --runs <n>      launches for `startup` (default 20), timed runs for
-                  `cli-overhead` (default 5); one more, uncounted, warms up
+                  `cli-overhead` (default 5) and `load-collection` (default
+                  20); one more, uncounted, warms up
   --idle-secs <s> seconds without input before the idle sample (default 30)
 
 Exit code 1: a value is over budget (or the app could not be measured).";
@@ -58,6 +61,7 @@ enum Scenario {
     Cancel,
     LargeJson,
     CliOverhead,
+    LoadCollection,
 }
 
 impl Scenario {
@@ -69,6 +73,7 @@ impl Scenario {
             Scenario::Cancel => "cancel",
             Scenario::LargeJson => "large-json",
             Scenario::CliOverhead => "cli-overhead",
+            Scenario::LoadCollection => "load-collection",
         }
     }
 }
@@ -111,6 +116,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
                     "cancel" => Scenario::Cancel,
                     "large-json" => Scenario::LargeJson,
                     "cli-overhead" => Scenario::CliOverhead,
+                    "load-collection" => Scenario::LoadCollection,
                     other => {
                         return LATER
                             .iter()
@@ -229,6 +235,11 @@ fn run(options: &Options) -> Result<Report, String> {
         cli_overhead(options.runs.unwrap_or(5), &mut report)?;
         return Ok(report);
     }
+    if scenario == Scenario::LoadCollection {
+        let mut report = Report::new(scenario);
+        load_collection(options, &mut report)?;
+        return Ok(report);
+    }
     let mut packages = vec!["kerux-gui"];
     if scenario == Scenario::Size {
         packages.push("kerux-cli");
@@ -252,7 +263,9 @@ fn run(options: &Options) -> Result<Report, String> {
         Scenario::Size => size(&release, &mut report)?,
         Scenario::Cancel => cancel(&gui, &mut report)?,
         Scenario::LargeJson => large_json(&gui, &mut report)?,
-        Scenario::CliOverhead => unreachable!("measured above, without the GUI"),
+        Scenario::CliOverhead | Scenario::LoadCollection => {
+            unreachable!("measured above, without the GUI")
+        }
     }
     Ok(report)
 }
@@ -700,9 +713,131 @@ fn cli_overhead(runs: usize, report: &mut Report) -> Result<(), String> {
     Ok(())
 }
 
+/// Requests in the collection `load-collection` generates.
+const LOAD_REQUESTS: usize = 1000;
+
+/// Loads a generated collection of [`LOAD_REQUESTS`] requests with
+/// `kerux-storage`'s `load-collection` example (release build): one warm-up
+/// load, then `--runs` timed ones inside one process, so process startup
+/// does not count.
+fn load_collection(options: &Options, report: &mut Report) -> Result<(), String> {
+    const EXAMPLE: &str = "load-collection";
+    if options.build {
+        let status = cargo()
+            .args([
+                "build",
+                "--release",
+                "-p",
+                "kerux-storage",
+                "--example",
+                EXAMPLE,
+            ])
+            .status()
+            .map_err(|err| format!("cannot run cargo: {err}"))?;
+        if !status.success() {
+            return Err("the release build failed".into());
+        }
+    }
+    let target = target_dir()?;
+    let exe = target
+        .join("release")
+        .join("examples")
+        .join(format!("{EXAMPLE}{}", std::env::consts::EXE_SUFFIX));
+    if !exe.is_file() {
+        return Err(format!(
+            "{} not found; run without --no-build",
+            exe.display()
+        ));
+    }
+    let dir = target
+        .join("perf")
+        .join(format!("collection-{LOAD_REQUESTS}"));
+    xtask::fixtures::collection(&dir, LOAD_REQUESTS)
+        .map_err(|err| format!("cannot generate {}: {err}", dir.display()))?;
+    report.notes.push(format!("binary: {}", exe.display()));
+    report.notes.push(format!(
+        "collection: {} ({LOAD_REQUESTS} requests in folders of {})",
+        dir.display(),
+        xtask::fixtures::REQUESTS_PER_FOLDER
+    ));
+    let runs = options.runs.unwrap_or(20);
+    let out = Command::new(&exe)
+        .arg(&dir)
+        .arg(runs.to_string())
+        .output()
+        .map_err(|err| format!("cannot run {}: {err}", exe.display()))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    if !out.status.success() {
+        return Err(format!(
+            "{EXAMPLE} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let (counts, times) = parse_load_output(&stdout)?;
+    let expected = format!("requests={LOAD_REQUESTS} errors=0 warnings=0");
+    if counts != expected {
+        return Err(format!("the collection did not load whole: {counts}"));
+    }
+    if times.len() != runs {
+        return Err(format!("{} timed runs, expected {runs}", times.len()));
+    }
+    let list: Vec<String> = times.iter().map(|ms| format!("{ms:.1}")).collect();
+    report.notes.push(format!(
+        "{runs} loads after one warm-up (ms): {}",
+        list.join(" ")
+    ));
+    let median = budget::median(&times).expect("runs > 0");
+    let max = budget::max(&times).expect("runs > 0");
+    report.lines.push(
+        Line::checked("load, median", median, "ms", budget::LOAD_COLLECTION_MS)
+            .with_note(format!("{LOAD_REQUESTS} requests, median of {runs}")),
+    );
+    report.lines.push(Line::info("load, slowest", max, "ms"));
+    Ok(())
+}
+
+/// The `requests=… errors=… warnings=…` line and the `load_ms=` values of
+/// the `load-collection` example's output.
+fn parse_load_output(stdout: &str) -> Result<(String, Vec<f64>), String> {
+    let mut lines = stdout.lines();
+    let counts = lines
+        .next()
+        .filter(|line| line.starts_with("requests="))
+        .ok_or_else(|| format!("unexpected output: {stdout}"))?
+        .to_owned();
+    let times = lines
+        .map(|line| {
+            line.strip_prefix("load_ms=")
+                .and_then(|ms| ms.parse().ok())
+                .ok_or_else(|| format!("unexpected line `{line}`"))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok((counts, times))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_the_load_collection_output() {
+        let (counts, times) =
+            parse_load_output("requests=1000 errors=0 warnings=0\nload_ms=12.5\nload_ms=13\n")
+                .unwrap();
+        assert_eq!(counts, "requests=1000 errors=0 warnings=0");
+        assert_eq!(times, [12.5, 13.0]);
+        assert!(parse_load_output("load_ms=1\n").is_err());
+        assert!(parse_load_output("requests=1\nload_ms=x\n").is_err());
+        assert_eq!(
+            parse_args(&args(&["--scenario", "load-collection"])),
+            Ok(Parsed::Run(Options {
+                scenario: Scenario::LoadCollection,
+                build: true,
+                runs: None,
+                idle: Duration::from_secs(30),
+            }))
+        );
+    }
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| (*s).to_owned()).collect()

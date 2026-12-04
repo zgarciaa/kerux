@@ -14,3 +14,5 @@ toml.workspace = true
 
 [dev-dependencies]
 toml_edit.workspace = true
+# The generated collection of `perf-bench --scenario load-collection`.
+xtask.workspace = true
