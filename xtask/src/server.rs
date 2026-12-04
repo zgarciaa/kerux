@@ -8,7 +8,12 @@
 //!   bytes: one compact line, an array of records with nested objects,
 //!   arrays, numbers, booleans and escaped strings.
 //! - `/echo`: the request as JSON: method, URI, headers (in order, as
-//!   `[name, value]` pairs) and the body (UTF-8, lossy). Any method.
+//!   `[name, value]` pairs), the body (UTF-8, lossy) and its exact bytes
+//!   as lowercase hex (`body_hex`). Any method.
+//! - `/sink`: reads the body as it arrives without keeping it, and answers
+//!   JSON with method, headers, its length (`bytes`) and its FNV-1a 64
+//!   hash ([`fnv1a64`], `fnv1a64`, 16 hex digits): for bodies too large to
+//!   echo. Any method.
 //! - `/redirect/<n>[?status=<code>]`: `<n>` > 0 answers `<code>` (default
 //!   `302`) with `Location: /redirect/<n-1>` and the same query; `/redirect/0`
 //!   is `/echo`.
@@ -40,7 +45,7 @@ pub const JSON_MAX_BYTES: usize = 512 * 1024 * 1024;
 
 const USAGE: &str = "usage: cargo xtask bench-server [--port <port>]
 
-Serves /hang, /json/<bytes>, /echo, /redirect/<n> and /redirect-to on
+Serves /hang, /json/<bytes>, /echo, /sink, /redirect/<n> and /redirect-to on
 127.0.0.1 until stopped (Ctrl-C).
 Port 0 (the default) picks a free one.";
 
@@ -174,22 +179,26 @@ async fn handle(req: Request<Incoming>) -> Response<Full<Bytes>> {
         unreachable!("a pending future never resolves")
     } else if path == "/echo" {
         echo(req).await
+    } else if path == "/sink" {
+        sink(req).await
     } else if let Some(hops) = path.strip_prefix("/redirect/") {
         match hops.parse::<u32>() {
             Ok(0) => echo(req).await,
             Ok(hops) => {
+                let uri = drain(req).await;
                 let mut location = format!("/redirect/{}", hops - 1);
-                if let Some(query) = req.uri().query() {
+                if let Some(query) = uri.query() {
                     location.push('?');
                     location.push_str(query);
                 }
-                redirect(req.uri(), &location)
+                redirect(&uri, &location)
             }
             Err(_) => bad_request("/redirect/<n> takes a number\n"),
         }
     } else if path == "/redirect-to" {
-        match query_param(req.uri(), "url") {
-            Some(url) => redirect(req.uri(), &url),
+        let uri = drain(req).await;
+        match query_param(&uri, "url") {
+            Some(url) => redirect(&uri, &url),
             None => bad_request("/redirect-to takes ?url=<url>\n"),
         }
     } else if let Some(size) = path.strip_prefix("/json/") {
@@ -202,6 +211,15 @@ async fn handle(req: Request<Incoming>) -> Response<Full<Bytes>> {
     } else {
         body(StatusCode::NOT_FOUND, "text/plain", b"not found\n".to_vec())
     }
+}
+
+/// Reads the request body to its end, discarding it, and returns the URI:
+/// a redirect answered before the client has sent its body would reset the
+/// connection under it.
+async fn drain(req: Request<Incoming>) -> Uri {
+    let (parts, mut incoming) = req.into_parts();
+    while let Some(Ok(_)) = incoming.frame().await {}
+    parts.uri
 }
 
 /// A redirect to `location` with the `status` of `uri`'s query (`302` by
@@ -343,12 +361,72 @@ async fn echo(req: Request<Incoming>) -> Response<Full<Bytes>> {
         "uri": parts.uri.to_string(),
         "headers": headers,
         "body": String::from_utf8_lossy(&bytes),
+        "body_hex": hex(&bytes),
     });
     body(
         StatusCode::OK,
         "application/json",
         doc.to_string().into_bytes(),
     )
+}
+
+/// `/sink`: the body counted and hashed frame by frame, never held whole.
+async fn sink(req: Request<Incoming>) -> Response<Full<Bytes>> {
+    let (parts, mut incoming) = req.into_parts();
+    let mut len = 0u64;
+    let mut hash = FNV_OFFSET;
+    while let Some(frame) = incoming.frame().await {
+        let Ok(frame) = frame else {
+            return bad_request("the request body failed\n");
+        };
+        if let Ok(data) = frame.into_data() {
+            len += data.len() as u64;
+            hash = fnv1a64_update(hash, &data);
+        }
+    }
+    let headers: Vec<Value> = parts
+        .headers
+        .iter()
+        .map(|(name, value)| json!([name.as_str(), String::from_utf8_lossy(value.as_bytes())]))
+        .collect();
+    let doc = json!({
+        "method": parts.method.as_str(),
+        "headers": headers,
+        "bytes": len,
+        "fnv1a64": format!("{hash:016x}"),
+    });
+    body(
+        StatusCode::OK,
+        "application/json",
+        doc.to_string().into_bytes(),
+    )
+}
+
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0100_0000_01b3;
+
+/// FNV-1a 64 of `bytes`, as `/sink` reports it.
+pub fn fnv1a64(bytes: &[u8]) -> u64 {
+    fnv1a64_update(FNV_OFFSET, bytes)
+}
+
+/// Continues an FNV-1a 64 `hash` (start from [`fnv1a64`] of `b""`) with
+/// `bytes`.
+pub fn fnv1a64_update(hash: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(hash, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME)
+    })
+}
+
+/// Lowercase hex, two digits a byte.
+pub fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        out.push(char::from(DIGITS[usize::from(byte & 0xF)]));
+    }
+    out
 }
 
 fn body(status: StatusCode, content_type: &str, bytes: Vec<u8>) -> Response<Full<Bytes>> {
@@ -578,6 +656,7 @@ mod tests {
         assert_eq!(doc["method"], "POST");
         assert_eq!(doc["uri"], "/echo?a=1");
         assert_eq!(doc["body"], "hello");
+        assert_eq!(doc["body_hex"], "68656c6c6f");
         assert!(
             doc["headers"]
                 .as_array()
@@ -589,6 +668,31 @@ mod tests {
         assert_eq!(status, "HTTP/1.1 404 Not Found");
         let (status, _) = get(addr, "GET /json/1 HTTP/1.1\r\nHost: x\r\n\r\n");
         assert_eq!(status, "HTTP/1.1 400 Bad Request");
+    }
+
+    #[test]
+    fn sink_counts_and_hashes_the_body() {
+        let addr = spawn(0).unwrap();
+        let (status, body) = get(
+            addr,
+            "PUT /sink HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n\
+             3\r\nhel\r\n2\r\nlo\r\n0\r\n\r\n",
+        );
+        assert_eq!(status, "HTTP/1.1 200 OK");
+        let doc: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(doc["method"], "PUT");
+        assert_eq!(doc["bytes"], 5);
+        assert_eq!(doc["fnv1a64"], format!("{:016x}", fnv1a64(b"hello")));
+    }
+
+    #[test]
+    fn fnv1a64_matches_the_reference() {
+        // Test vectors of the FNV reference (isthe.com/chongo/tech/comp/fnv).
+        assert_eq!(fnv1a64(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a64(b"a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(fnv1a64(b"foobar"), 0x8594_4171_f739_67e8);
+        assert_eq!(fnv1a64_update(fnv1a64(b"foo"), b"bar"), fnv1a64(b"foobar"));
+        assert_eq!(hex(&[0x00, 0x7f, 0xff]), "007fff");
     }
 
     #[test]
