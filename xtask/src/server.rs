@@ -8,22 +8,30 @@
 //!   bytes: one compact line, an array of records with nested objects,
 //!   arrays, numbers, booleans and escaped strings.
 //! - `/echo`: the request as JSON: method, URI, headers (in order, as
-//!   `[name, value]` pairs) and the body (UTF-8, lossy).
+//!   `[name, value]` pairs) and the body (UTF-8, lossy). Any method.
+//! - `/redirect/<n>[?status=<code>]`: `<n>` > 0 answers `<code>` (default
+//!   `302`) with `Location: /redirect/<n-1>` and the same query; `/redirect/0`
+//!   is `/echo`.
+//! - `/redirect-to?url=<url>[&status=<code>]`: `<code>` (default `302`) with
+//!   `Location: <url>` (percent-decoded).
 //!
 //! Anything else is `404`. The server binds `127.0.0.1` only.
+//!
+//! [`spawn_proxy`] starts a forward proxy for the tests of proxy settings.
 
 use std::convert::Infallible;
 use std::io;
 use std::io::Write as _;
 use std::net::{SocketAddr, TcpListener};
 use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
 
 use http_body_util::{BodyExt as _, Full};
 use hyper::body::{Bytes, Incoming};
-use hyper::header::CONTENT_TYPE;
+use hyper::header::{CONTENT_TYPE, LOCATION};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper::{Request, Response, StatusCode};
+use hyper::{Method, Request, Response, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 
@@ -32,7 +40,8 @@ pub const JSON_MAX_BYTES: usize = 512 * 1024 * 1024;
 
 const USAGE: &str = "usage: cargo xtask bench-server [--port <port>]
 
-Serves /hang, /json/<bytes> and /echo on 127.0.0.1 until stopped (Ctrl-C).
+Serves /hang, /json/<bytes>, /echo, /redirect/<n> and /redirect-to on
+127.0.0.1 until stopped (Ctrl-C).
 Port 0 (the default) picks a free one.";
 
 /// `cargo xtask bench-server [--port <port>]`: serves in the foreground.
@@ -70,19 +79,71 @@ pub fn main(args: &[String]) -> ExitCode {
 /// Starts the server on its own thread (a current-thread tokio runtime) and
 /// returns its address. It serves until the process exits.
 pub fn spawn(port: u16) -> io::Result<SocketAddr> {
+    let (listener, addr) = bind(port)?;
+    run("bench-server", move || async move {
+        serve(listener, |req| async move { Ok(handle(req).await) }).await;
+    })?;
+    Ok(addr)
+}
+
+/// A forward proxy on `127.0.0.1` for tests: it forwards absolute-form
+/// requests (`GET http://host/path`) and tunnels `CONNECT host:port`, and
+/// keeps each request line it receives. It serves until the process exits.
+pub struct Proxy {
+    pub addr: SocketAddr,
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+impl Proxy {
+    /// The request lines received so far, in order: `GET
+    /// http://127.0.0.1:1234/echo`, `CONNECT example.test:443`.
+    pub fn requests(&self) -> Vec<String> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+/// Starts a [`Proxy`] on its own thread; port 0 picks a free one.
+pub fn spawn_proxy(port: u16) -> io::Result<Proxy> {
+    let (listener, addr) = bind(port)?;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    run("bench-proxy", move || async move {
+        serve(listener, move |req| {
+            let log = log.clone();
+            async move { Ok(proxy(req, log).await) }
+        })
+        .await;
+    })?;
+    Ok(Proxy { addr, seen })
+}
+
+fn bind(port: u16) -> io::Result<(TcpListener, SocketAddr)> {
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     listener.set_nonblocking(true)?;
     let addr = listener.local_addr()?;
+    Ok((listener, addr))
+}
+
+/// Runs `serve` on a new thread with a current-thread tokio runtime.
+fn run<F, Fut>(name: &str, serve: F) -> io::Result<()>
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()>,
+{
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .build()?;
     std::thread::Builder::new()
-        .name("bench-server".into())
-        .spawn(move || runtime.block_on(serve(listener)))?;
-    Ok(addr)
+        .name(name.into())
+        .spawn(move || runtime.block_on(serve()))?;
+    Ok(())
 }
 
-async fn serve(listener: TcpListener) {
+async fn serve<S, Fut>(listener: TcpListener, service: S)
+where
+    S: Fn(Request<Incoming>) -> Fut + Clone + Send + 'static,
+    Fut: std::future::Future<Output = Result<Response<Full<Bytes>>, Infallible>> + Send + 'static,
+{
     let listener = match tokio::net::TcpListener::from_std(listener) {
         Ok(listener) => listener,
         Err(err) => {
@@ -94,38 +155,176 @@ async fn serve(listener: TcpListener) {
         let Ok((stream, _)) = listener.accept().await else {
             continue;
         };
+        let service = service.clone();
         tokio::spawn(async move {
             // A client that drops the connection (a cancelled request) ends
             // it with an error; that is expected here.
             let _ = http1::Builder::new()
-                .serve_connection(TokioIo::new(stream), service_fn(handle))
+                .serve_connection(TokioIo::new(stream), service_fn(service))
+                .with_upgrades()
                 .await;
         });
     }
 }
 
-async fn handle(req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
+async fn handle(req: Request<Incoming>) -> Response<Full<Bytes>> {
     let path = req.uri().path().to_owned();
-    let response = if path == "/hang" {
+    if path == "/hang" {
         std::future::pending::<()>().await;
         unreachable!("a pending future never resolves")
     } else if path == "/echo" {
         echo(req).await
+    } else if let Some(hops) = path.strip_prefix("/redirect/") {
+        match hops.parse::<u32>() {
+            Ok(0) => echo(req).await,
+            Ok(hops) => {
+                let mut location = format!("/redirect/{}", hops - 1);
+                if let Some(query) = req.uri().query() {
+                    location.push('?');
+                    location.push_str(query);
+                }
+                redirect(req.uri(), &location)
+            }
+            Err(_) => bad_request("/redirect/<n> takes a number\n"),
+        }
+    } else if path == "/redirect-to" {
+        match query_param(req.uri(), "url") {
+            Some(url) => redirect(req.uri(), &url),
+            None => bad_request("/redirect-to takes ?url=<url>\n"),
+        }
     } else if let Some(size) = path.strip_prefix("/json/") {
         match size.parse::<usize>() {
             Ok(len) if (2..=JSON_MAX_BYTES).contains(&len) => {
                 body(StatusCode::OK, "application/json", json_body(len))
             }
-            _ => body(
-                StatusCode::BAD_REQUEST,
-                "text/plain",
-                format!("/json/<bytes> takes 2..={JSON_MAX_BYTES}\n").into_bytes(),
-            ),
+            _ => bad_request(&format!("/json/<bytes> takes 2..={JSON_MAX_BYTES}\n")),
         }
     } else {
         body(StatusCode::NOT_FOUND, "text/plain", b"not found\n".to_vec())
+    }
+}
+
+/// A redirect to `location` with the `status` of `uri`'s query (`302` by
+/// default).
+fn redirect(uri: &Uri, location: &str) -> Response<Full<Bytes>> {
+    let status = query_param(uri, "status")
+        .and_then(|code| code.parse::<u16>().ok())
+        .and_then(|code| StatusCode::from_u16(code).ok())
+        .unwrap_or(StatusCode::FOUND);
+    let mut response = body(status, "text/plain", Vec::new());
+    match location.parse() {
+        Ok(value) => {
+            response.headers_mut().insert(LOCATION, value);
+            response
+        }
+        Err(_) => bad_request("the Location is not a valid header value\n"),
+    }
+}
+
+/// The first value of `name` in `uri`'s query, percent-decoded.
+fn query_param(uri: &Uri, name: &str) -> Option<String> {
+    uri.query()?.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        (key == name).then(|| percent_decode(value))
+    })
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match (bytes[i], hex) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                i += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn bad_request(message: &str) -> Response<Full<Bytes>> {
+    body(
+        StatusCode::BAD_REQUEST,
+        "text/plain",
+        message.as_bytes().to_vec(),
+    )
+}
+
+/// One request to the [`Proxy`]: logged, then forwarded or tunnelled.
+/// Upstream failures answer `502`.
+async fn proxy(req: Request<Incoming>, seen: Arc<Mutex<Vec<String>>>) -> Response<Full<Bytes>> {
+    seen.lock()
+        .unwrap()
+        .push(format!("{} {}", req.method(), req.uri()));
+    let Some(authority) = req.uri().authority().map(|a| a.to_string()) else {
+        return bad_request("a proxy takes absolute-form requests and CONNECT\n");
     };
-    Ok(response)
+    let upstream = match tokio::net::TcpStream::connect(&authority).await {
+        Ok(stream) => stream,
+        Err(err) => return bad_gateway(&format!("cannot reach {authority}: {err}\n")),
+    };
+
+    if req.method() == Method::CONNECT {
+        tokio::spawn(async move {
+            if let Ok(upgraded) = hyper::upgrade::on(req).await {
+                let mut client = TokioIo::new(upgraded);
+                let mut upstream = upstream;
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            }
+        });
+        return body(StatusCode::OK, "text/plain", Vec::new());
+    }
+
+    let (mut parts, incoming) = req.into_parts();
+    let origin_form = parts
+        .uri
+        .path_and_query()
+        .map_or("/", |pq| pq.as_str())
+        .to_owned();
+    let Ok(uri) = origin_form.parse() else {
+        return bad_request("bad request target\n");
+    };
+    parts.uri = uri;
+    let request_body = match incoming.collect().await {
+        Ok(collected) => collected.to_bytes(),
+        Err(err) => return bad_gateway(&format!("cannot read the request body: {err}\n")),
+    };
+    let (mut sender, connection) =
+        match hyper::client::conn::http1::handshake(TokioIo::new(upstream)).await {
+            Ok(pair) => pair,
+            Err(err) => return bad_gateway(&format!("{authority}: {err}\n")),
+        };
+    tokio::spawn(connection);
+    let response = match sender
+        .send_request(Request::from_parts(parts, Full::new(request_body)))
+        .await
+    {
+        Ok(response) => response,
+        Err(err) => return bad_gateway(&format!("{authority}: {err}\n")),
+    };
+    let (parts, incoming) = response.into_parts();
+    match incoming.collect().await {
+        Ok(collected) => Response::from_parts(parts, Full::new(collected.to_bytes())),
+        Err(err) => bad_gateway(&format!("{authority}: {err}\n")),
+    }
+}
+
+fn bad_gateway(message: &str) -> Response<Full<Bytes>> {
+    body(
+        StatusCode::BAD_GATEWAY,
+        "text/plain",
+        message.as_bytes().to_vec(),
+    )
 }
 
 async fn echo(req: Request<Incoming>) -> Response<Full<Bytes>> {
@@ -206,7 +405,7 @@ fn record(i: u64, out: &mut Vec<u8>) {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{BufRead as _, BufReader, Read as _};
+    use std::io::{BufRead, BufReader, Read as _};
     use std::net::TcpStream;
     use std::time::Duration;
 
@@ -232,28 +431,134 @@ mod tests {
 
     /// Sends a raw HTTP/1.1 request and returns the status line and body.
     fn get(addr: SocketAddr, request: &str) -> (String, String) {
+        let (status, _, body) = exchange(addr, request);
+        (status, body)
+    }
+
+    /// Sends a raw HTTP/1.1 request and returns the status line, the header
+    /// lines (lowercase) and the body.
+    fn exchange(addr: SocketAddr, request: &str) -> (String, Vec<String>, String) {
         let mut stream = TcpStream::connect(addr).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
         stream.write_all(request.as_bytes()).unwrap();
-        let mut reader = BufReader::new(stream);
+        read_response(&mut BufReader::new(stream))
+    }
+
+    fn read_response(reader: &mut impl BufRead) -> (String, Vec<String>, String) {
         let mut status = String::new();
         reader.read_line(&mut status).unwrap();
         let mut length = 0;
+        let mut headers = Vec::new();
         loop {
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
             if line == "\r\n" {
                 break;
             }
-            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            let line = line.trim().to_ascii_lowercase();
+            if let Some(v) = line.strip_prefix("content-length:") {
                 length = v.trim().parse().unwrap();
             }
+            headers.push(line);
         }
         let mut body = vec![0; length];
         reader.read_exact(&mut body).unwrap();
-        (status.trim().to_owned(), String::from_utf8(body).unwrap())
+        (
+            status.trim().to_owned(),
+            headers,
+            String::from_utf8(body).unwrap(),
+        )
+    }
+
+    #[test]
+    fn redirects_point_to_the_next_hop() {
+        let addr = spawn(0).unwrap();
+        let (status, headers, _) = exchange(addr, "GET /redirect/2 HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert_eq!(status, "HTTP/1.1 302 Found");
+        assert!(
+            headers.contains(&"location: /redirect/1".to_owned()),
+            "{headers:?}"
+        );
+
+        let (status, headers, _) = exchange(
+            addr,
+            "GET /redirect/1?status=307&a=b HTTP/1.1\r\nHost: x\r\n\r\n",
+        );
+        assert_eq!(status, "HTTP/1.1 307 Temporary Redirect");
+        assert!(
+            headers.contains(&"location: /redirect/0?status=307&a=b".to_owned()),
+            "{headers:?}"
+        );
+
+        let (status, body) = get(addr, "POST /redirect/0 HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert_eq!(status, "HTTP/1.1 200 OK");
+        let doc: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(doc["method"], "POST");
+
+        let (status, headers, _) = exchange(
+            addr,
+            "GET /redirect-to?url=http%3A%2F%2Fexample.test%2Fa%3Fb%3Dc&status=308 HTTP/1.1\r\n\
+             Host: x\r\n\r\n",
+        );
+        assert_eq!(status, "HTTP/1.1 308 Permanent Redirect");
+        assert!(
+            headers.contains(&"location: http://example.test/a?b=c".to_owned()),
+            "{headers:?}"
+        );
+
+        let (status, _) = get(addr, "GET /redirect-to HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert_eq!(status, "HTTP/1.1 400 Bad Request");
+        let (status, _) = get(addr, "GET /redirect/x HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert_eq!(status, "HTTP/1.1 400 Bad Request");
+    }
+
+    #[test]
+    fn the_proxy_forwards_and_tunnels() {
+        let target = spawn(0).unwrap();
+        let proxy = spawn_proxy(0).unwrap();
+
+        let (status, body) = get(
+            proxy.addr,
+            &format!("GET http://{target}/echo?a=1 HTTP/1.1\r\nHost: {target}\r\n\r\n"),
+        );
+        assert_eq!(status, "HTTP/1.1 200 OK");
+        let doc: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(doc["uri"], "/echo?a=1");
+
+        // A tunnel: after the 200, the stream reaches the target.
+        let mut stream = TcpStream::connect(proxy.addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(
+            stream,
+            "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n"
+        )
+        .unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let (status, _, _) = read_response(&mut reader);
+        assert_eq!(status, "HTTP/1.1 200 OK");
+        stream
+            .write_all(b"GET /echo HTTP/1.1\r\nHost: x\r\n\r\n")
+            .unwrap();
+        let (status, _, body) = read_response(&mut reader);
+        assert_eq!(status, "HTTP/1.1 200 OK");
+        let doc: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(doc["uri"], "/echo");
+
+        let (status, _) = get(proxy.addr, "GET /echo HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert_eq!(status, "HTTP/1.1 400 Bad Request");
+
+        assert_eq!(
+            proxy.requests(),
+            [
+                format!("GET http://{target}/echo?a=1"),
+                format!("CONNECT {target}"),
+                "GET /echo".to_owned(),
+            ]
+        );
     }
 
     #[test]

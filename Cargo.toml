@@ -50,7 +50,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 
 # xtask only: `bench-server`, the local HTTP server of perf-bench and of the
 # tests that need one (dev-only, never in a shipped binary).
-hyper = { version = "1", default-features = false, features = ["server", "http1"] }
+# `client`: its local proxy forwards requests (no new package).
+hyper = { version = "1", default-features = false, features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 http-body-util = "0.1"
 
