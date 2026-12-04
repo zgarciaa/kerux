@@ -14,16 +14,20 @@
 //! its path inside the collection (`users/create-user.toml`, `users/`), not
 //! by its display name: renaming or moving one changes its path. A file
 //! that does not load stays in the tree as an [`Item::Broken`] with its
-//! [`FileError`], so the rest of the collection is usable.
+//! [`FileError`], so the rest of the collection is usable. Every file in the
+//! tree carries the [`Revision`] it was loaded at, so that saving can refuse
+//! to overwrite a file that changed on disk.
 
 mod assert;
 mod auth;
 mod problem;
 mod request;
+mod revision;
 mod variables;
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer};
 
@@ -31,10 +35,18 @@ pub use assert::{Assert, AssertValue, HeaderCheck, JsonCheck, JsonType, Number, 
 pub use auth::{ApiKeyLocation, Auth, Sensitive};
 pub use problem::{FileError, Position, Warning};
 pub use request::{Body, Method, Param, Part, PartContent, Request};
+pub use revision::Revision;
 pub use variables::{SecretRef, Variable, VariableDecls, Variables, is_valid_name};
 
 /// The spec version this build implements: the highest `version` it reads.
 pub const SPEC_VERSION: u32 = 1;
+
+/// The collection file, at the top of the collection folder.
+pub const COLLECTION_FILE: &str = "collection.toml";
+/// A folder's file, in its directory.
+pub const FOLDER_FILE: &str = "folder.toml";
+/// The directory of environment files, at the top of the collection folder.
+pub const ENVIRONMENTS_DIR: &str = "environments";
 
 /// `collection.toml`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -134,10 +146,15 @@ impl fmt::Display for CollectionId {
 }
 
 /// A loaded collection: its file, its tree and its environments, with what
-/// did not load. Built by a [`Storage`](crate::storage::Storage).
+/// did not load. Built by a [`Storage`](crate::storage::Storage), and
+/// changed on disk and in memory by [`crate::commands`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Collection {
+    /// The collection folder: the one that holds `collection.toml`.
+    pub root: PathBuf,
     pub file: CollectionFile,
+    /// `collection.toml` as it was loaded or last written.
+    pub revision: Revision,
     /// The top level, in display order.
     pub items: Vec<Item>,
     /// By file stem (`ci` for `environments/ci.toml`).
@@ -168,6 +185,9 @@ pub struct BrokenEntry {
     /// The name on disk: `create-user.toml`, or `users` for a folder.
     pub name: String,
     pub error: FileError,
+    /// The request file, or the folder's `folder.toml`, as it was read;
+    /// `None` when it could not be read at all.
+    pub revision: Option<Revision>,
 }
 
 /// Whether an entry is a request file or a folder.
@@ -183,6 +203,8 @@ pub struct RequestEntry {
     /// `create-user.toml`.
     pub file_name: String,
     pub request: Request,
+    /// The file as it was loaded or last written.
+    pub revision: Revision,
 }
 
 /// A folder: its directory, its optional `folder.toml` and its entries.
@@ -191,6 +213,9 @@ pub struct Folder {
     /// `users`.
     pub dir_name: String,
     pub file: FolderFile,
+    /// `folder.toml` as it was loaded or last written; `None` while the
+    /// folder has none.
+    pub revision: Option<Revision>,
     /// In display order.
     pub items: Vec<Item>,
 }
@@ -346,6 +371,7 @@ mod tests {
         Item::Request(RequestEntry {
             file_name: file_name.into(),
             request,
+            revision: Revision::of(b""),
         })
     }
 
@@ -357,6 +383,7 @@ mod tests {
             }),
         )]);
         Collection {
+            root: PathBuf::from("basic"),
             file: CollectionFile {
                 version: SPEC_VERSION,
                 id: CollectionId::try_from("0b6f6a3e-5d2c-4f1e-9a7b-3c8d2e1f4a50".to_owned())
@@ -369,6 +396,7 @@ mod tests {
                     token: Sensitive::new("s3cr3t-collection-token"),
                 },
             },
+            revision: Revision::of(b""),
             items: vec![
                 entry("get-items.toml", request("Get items", Auth::Inherit)),
                 Item::Folder(Folder {
@@ -381,6 +409,7 @@ mod tests {
                         },
                         ..FolderFile::default()
                     },
+                    revision: None,
                     items: vec![
                         entry(
                             "log-in.toml",
@@ -398,6 +427,7 @@ mod tests {
                                 name: Some("Admin".into()),
                                 ..FolderFile::default()
                             },
+                            revision: None,
                             items: vec![entry("purge.toml", request("Purge", Auth::None))],
                         }),
                     ],
@@ -491,12 +521,14 @@ mod tests {
                 kind: EntryKind::Request,
                 name: "bad.toml".into(),
                 error: FileError::new("users/bad.toml", "expected `=`"),
+                revision: None,
             }),
         );
         collection.items.push(Item::Broken(BrokenEntry {
             kind: EntryKind::Folder,
             name: "admin".into(),
             error: FileError::new("admin/folder.toml", "unknown field `nmae`"),
+            revision: None,
         }));
         collection.broken_environments.insert(
             "prod".into(),

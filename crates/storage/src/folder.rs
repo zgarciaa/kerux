@@ -10,16 +10,17 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use kerux_core::model::{
-    BrokenEntry, Collection, CollectionFile, EntryKind, Environment, FileError, Folder, FolderFile,
-    Item, Request, RequestEntry, SPEC_VERSION, Warning,
+    BrokenEntry, COLLECTION_FILE, Collection, CollectionFile, ENVIRONMENTS_DIR as ENVIRONMENTS,
+    EntryKind, Environment, FOLDER_FILE, FileError, Folder, FolderFile, Item, Request,
+    RequestEntry, Revision, SPEC_VERSION, Warning,
 };
-use kerux_core::storage::{OpenError, Storage, arrange, request_warnings};
+use kerux_core::storage::{
+    Expect, FileRef, OpenError, Storage, WriteError, arrange, request_warnings,
+};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-const COLLECTION_FILE: &str = "collection.toml";
-const FOLDER_FILE: &str = "folder.toml";
-const ENVIRONMENTS: &str = "environments";
+use crate::write;
 
 /// [`Storage`] for collection folders on the local file system.
 #[derive(Clone, Copy, Debug, Default)]
@@ -28,7 +29,7 @@ pub struct FolderStorage;
 impl Storage for FolderStorage {
     fn open(&self, path: &Path) -> Result<Collection, OpenError> {
         let root = collection_root(path)?;
-        let file = read_collection_file(&root)?;
+        let (file, revision) = read_collection_file(&root)?;
         let mut loader = Loader::default();
         let entries = loader
             .entries(&root, "", true)
@@ -42,12 +43,36 @@ impl Storage for FolderStorage {
         // stay in the order they were found.
         loader.warnings.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(Collection {
+            root,
             file,
+            revision,
             items,
             environments,
             broken_environments,
             warnings: loader.warnings,
         })
+    }
+
+    fn write(
+        &self,
+        root: &Path,
+        path: &str,
+        file: FileRef<'_>,
+        expect: Expect,
+    ) -> Result<Revision, WriteError> {
+        write::write(root, path, file, expect)
+    }
+
+    fn check(&self, root: &Path, path: &str, expect: Expect) -> Result<(), WriteError> {
+        write::check(root, path, expect)
+    }
+
+    fn rename(&self, root: &Path, from: &str, to: &str) -> Result<(), WriteError> {
+        write::rename(root, from, to)
+    }
+
+    fn create_dir(&self, root: &Path, path: &str) -> Result<(), WriteError> {
+        write::create_dir(root, path)
     }
 }
 
@@ -88,17 +113,18 @@ struct VersionProbe {
     version: Option<toml::Spanned<toml::Value>>,
 }
 
-fn read_collection_file(root: &Path) -> Result<CollectionFile, OpenError> {
+fn read_collection_file(root: &Path) -> Result<(CollectionFile, Revision), OpenError> {
     let path = root.join(COLLECTION_FILE);
     let text = match read_text(&path, COLLECTION_FILE) {
-        Ok(Some(text)) => text,
-        Ok(None) => {
+        Ok((Some(text), _)) => text,
+        Ok((None, _)) => {
             return Err(OpenError::NotACollection {
                 path: root.to_owned(),
             });
         }
-        Err(err) => return Err(OpenError::Invalid(err)),
+        Err((err, _)) => return Err(OpenError::Invalid(err)),
     };
+    let revision = Revision::of(text.as_bytes());
     let probe: VersionProbe = parse(&text, COLLECTION_FILE).map_err(OpenError::Invalid)?;
     if let Some(version) = &probe.version
         && let Some(number) = version.get_ref().as_integer()
@@ -118,7 +144,8 @@ fn read_collection_file(root: &Path) -> Result<CollectionFile, OpenError> {
             )));
         }
     }
-    parse(&text, COLLECTION_FILE).map_err(OpenError::Invalid)
+    let file = parse(&text, COLLECTION_FILE).map_err(OpenError::Invalid)?;
+    Ok((file, revision))
 }
 
 /// What one `open` collects besides the tree.
@@ -195,23 +222,29 @@ impl Loader {
     /// holds no `folder.toml`, request or folder (`files/`).
     fn folder(&mut self, dir: &Path, prefix: &str, name: String) -> Option<Item> {
         let path = format!("{prefix}{name}/");
-        let broken = |error| {
+        let broken = |error, revision| {
             Some(Item::Broken(BrokenEntry {
                 kind: EntryKind::Folder,
                 name: name.clone(),
                 error,
+                revision,
             }))
         };
-        let file = match read_toml::<FolderFile>(
+        let (file, revision) = match read_toml::<FolderFile>(
             &dir.join(FOLDER_FILE),
             &format!("{path}{FOLDER_FILE}"),
         ) {
-            Ok(file) => file,
-            Err(err) => return broken(err),
+            Ok(read) => read,
+            Err((err, revision)) => return broken(err, revision),
         };
         let entries = match self.entries(dir, &path, false) {
             Ok(entries) => entries,
-            Err(err) => return broken(FileError::new(&path, format!("cannot read: {err}"))),
+            Err(err) => {
+                return broken(
+                    FileError::new(&path, format!("cannot read: {err}")),
+                    revision,
+                );
+            }
         };
         if file.is_none() && entries.is_empty() {
             return None;
@@ -221,28 +254,31 @@ impl Loader {
         Some(Item::Folder(Folder {
             dir_name: name,
             file,
+            revision,
             items,
         }))
     }
 
     fn request(&mut self, file: &Path, prefix: &str, name: String) -> Item {
         let path = format!("{prefix}{name}");
-        let error = match read_toml::<Request>(file, &path) {
-            Ok(Some(request)) => {
+        let (error, revision) = match read_toml::<Request>(file, &path) {
+            Ok((Some(request), Some(revision))) => {
                 self.warnings.extend(request_warnings(&path, &request));
                 return Item::Request(RequestEntry {
                     file_name: name,
                     request,
+                    revision,
                 });
             }
             // Removed between listing the folder and reading the file.
-            Ok(None) => FileError::new(&path, "cannot read: the file is gone"),
-            Err(err) => err,
+            Ok(_) => (FileError::new(&path, "cannot read: the file is gone"), None),
+            Err(read) => read,
         };
         Item::Broken(BrokenEntry {
             kind: EntryKind::Request,
             name,
             error,
+            revision,
         })
     }
 
@@ -274,11 +310,11 @@ impl Loader {
                 continue;
             }
             match read_toml::<Environment>(&entry.path(), &path) {
-                Ok(Some(environment)) => {
+                Ok((Some(environment), _)) => {
                     loaded.insert(stem.to_owned(), environment);
                 }
-                Ok(None) => {}
-                Err(err) => {
+                Ok((None, _)) => {}
+                Err((err, _)) => {
                     broken.insert(stem.to_owned(), err);
                 }
             }
@@ -293,32 +329,46 @@ enum Kind {
     File,
 }
 
+/// What reading a file gave, and the revision of the bytes read (`None`:
+/// there was no file, or it could not be read).
+type Read<T> = Result<(Option<T>, Option<Revision>), (FileError, Option<Revision>)>;
+
 /// Reads and parses the file at `file` (`path` is its path in the
 /// collection); `None` if it does not exist.
-fn read_toml<T: DeserializeOwned>(file: &Path, path: &str) -> Result<Option<T>, FileError> {
+fn read_toml<T: DeserializeOwned>(file: &Path, path: &str) -> Read<T> {
     match read_text(file, path)? {
-        Some(text) => parse(&text, path).map(Some),
-        None => Ok(None),
+        (Some(text), revision) => match parse(&text, path) {
+            Ok(value) => Ok((Some(value), revision)),
+            Err(err) => Err((err, revision)),
+        },
+        (None, revision) => Ok((None, revision)),
     }
 }
 
 /// The file's text; `None` if it does not exist.
-fn read_text(file: &Path, path: &str) -> Result<Option<String>, FileError> {
+fn read_text(file: &Path, path: &str) -> Read<String> {
     let bytes = match fs::read(file) {
         Ok(bytes) => bytes,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(FileError::new(path, format!("cannot read: {err}"))),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok((None, None)),
+        Err(err) => return Err((FileError::new(path, format!("cannot read: {err}")), None)),
     };
-    String::from_utf8(bytes).map(Some).map_err(|err| {
-        let valid = err.utf8_error().valid_up_to();
-        let text = String::from_utf8_lossy(&err.as_bytes()[..valid]);
-        FileError::at(
-            path,
-            &text,
-            valid,
-            "not UTF-8: collection files are UTF-8 text",
-        )
-    })
+    let revision = Some(Revision::of(&bytes));
+    match String::from_utf8(bytes) {
+        Ok(text) => Ok((Some(text), revision)),
+        Err(err) => {
+            let valid = err.utf8_error().valid_up_to();
+            let text = String::from_utf8_lossy(&err.as_bytes()[..valid]);
+            Err((
+                FileError::at(
+                    path,
+                    &text,
+                    valid,
+                    "not UTF-8: collection files are UTF-8 text",
+                ),
+                revision,
+            ))
+        }
+    }
 }
 
 fn parse<T: DeserializeOwned>(text: &str, path: &str) -> Result<T, FileError> {

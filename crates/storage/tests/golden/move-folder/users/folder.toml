@@ -1,0 +1,11 @@
+name = "Users"
+order = [
+  "create-user.toml",
+  "upload-report.toml",
+  "log-in.toml",
+  "delete-user.toml",
+  "admin/",
+]
+
+[variables]
+resource = "users"

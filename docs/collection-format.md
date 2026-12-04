@@ -130,6 +130,19 @@ order = [
   time Kerux writes the file.
 - With no `order`, the folder is sorted by file name.
 
+When Kerux changes a folder:
+
+- A new or moved entry placed at a given position makes the list name every
+  entry of the folder, in display order. Placed with no position, it is
+  appended to the list, or, in a folder with no `order`, it takes its place
+  by file name and no file is written.
+- A reorder writes the folder's whole display order: one list in one file.
+- A rename, move or delete replaces or drops the entry's name in the lists
+  that hold it.
+- A folder Kerux creates gets a `folder.toml` with its `name`, and a folder
+  Kerux renames gets the new `name` there; the directory follows the slug
+  rule.
+
 ## Collection file
 
 `collection.toml`, at the top of the collection. Keys in this order:
@@ -470,10 +483,27 @@ So that a one-value change is a one-line diff:
   comments, blank lines and the order of keys the user wrote are kept, and
   only the changed values are rewritten. A new file is written in the layout
   above.
-- Writes are atomic (temporary file in the same folder, then rename); a
-  file that changed on disk since it was loaded is not overwritten (Phase 1,
-  milestone 6).
-- Loading a file and saving it unchanged writes the same bytes.
+  - A changed value keeps the space and comment around it. A value written
+    by hand in another form that means the same (`enabled = true`, a
+    compact inline table) stays as written until it changes.
+  - Arrays are compared element by element: a reorder moves lines, and a
+    comment at the end of an element's line, or on the lines above it,
+    moves with the element. A one-line array (`[200, 201]`) stays on one
+    line.
+  - A removed key or table takes the comment lines above it. A new key goes
+    after the keys that precede it in the tables above, a new table after
+    the tables that precede it.
+  - A file checked out with CRLF line endings keeps them.
+- Writes are atomic: the new file is written to `.<name>.<pid>-<n>.tmp` in
+  the same folder, then renamed over the old one. A leftover temporary file
+  (the process died between the two steps) is not a `.toml` file, so it is
+  never loaded.
+- A file that changed on disk since it was loaded (its bytes differ, or it
+  is gone, or a `folder.toml` appeared) is not overwritten: the save fails
+  with a conflict and the collection must be reloaded. Contents are
+  compared, not times.
+- Loading a file and saving it unchanged writes the same bytes; a file
+  whose contents do not change is not written at all.
 
 ## Versions
 

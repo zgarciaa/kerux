@@ -1,0 +1,21 @@
+name = "Delete user"
+method = "DELETE"
+url = "{{base_url}}/echo"
+query = [
+  { name = "id", value = "42" },
+]
+
+[auth]
+type = "none"
+
+[[asserts]]
+status = 200
+
+[[asserts]]
+jsonpath = "$.method"
+equals = "DELETE"
+
+# bench-server echoes the request: no Authorization header was sent.
+[[asserts]]
+jsonpath = "$.headers[?@[0] == 'authorization']"
+exists = false

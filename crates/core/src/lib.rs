@@ -3,15 +3,19 @@
 //!
 //! It defines the `HttpClient`, `ScriptEngine` and `Storage` traits and
 //! depends on no implementation crate and no UI crate; `cargo xtask
-//! arch-check` enforces that rule.
+//! arch-check` enforces that rule. The [`commands`] that change a
+//! collection live here too, so the GUI and the CLI share them.
 
+pub mod commands;
 pub mod http;
 pub mod model;
+pub mod slug;
 pub mod storage;
 pub mod vars;
 pub mod view;
 
+pub use commands::{CommandError, Commands};
 pub use http::{
     Canceller, HttpClient, HttpError, MAX_BODY_BYTES, PreparedRequest, RequestHandle, Response,
 };
-pub use storage::{OpenError, Storage};
+pub use storage::{Expect, FileRef, OpenError, Storage, Trash, WriteError};

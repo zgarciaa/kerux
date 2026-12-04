@@ -1,0 +1,52 @@
+name = "Get items"
+method = "GET"
+url = "{{base_url}}/json/{{size}}"
+query = [
+  { name = "page", value = "3" },
+  { name = "per_page", value = "50" },
+  { name = "sort", value = "name" },
+]
+headers = [
+  { name = "Accept", value = "application/json" },
+  { name = "X-Api-Version", value = "{{api_version}}", enabled = false },
+]
+
+[variables]
+size = "8192"
+
+[auth]
+type = "none"
+
+[[asserts]]
+status = 200
+
+[[asserts]]
+status = "2xx"
+
+[[asserts]]
+header = "Content-Type"
+contains = "application/json"
+
+[[asserts]]
+jsonpath = "$[0].id"
+equals = 0
+
+[[asserts]]
+jsonpath = "$[0].tags"
+type = "array"
+
+[[asserts]]
+jsonpath = "$[1].id"
+gt = 0
+
+[[asserts]]
+jsonpath = "$[1].id"
+ge = 1
+
+[[asserts]]
+jsonpath = "$[0].score"
+lt = 1000
+
+[[asserts]]
+jsonpath = "$[0].score"
+le = 999.99

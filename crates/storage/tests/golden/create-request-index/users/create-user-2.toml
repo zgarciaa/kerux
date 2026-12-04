@@ -1,0 +1,3 @@
+name = "Create User"
+method = "GET"
+url = "{{base_url}}/echo"

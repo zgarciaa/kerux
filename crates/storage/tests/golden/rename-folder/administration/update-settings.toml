@@ -1,0 +1,23 @@
+name = "Update settings"
+method = "PUT"
+url = "{{base_url}}/echo"
+
+# Written by hand: `inherit` is the default, which Kerux leaves out.
+[auth]
+type = "inherit"
+
+[body]
+type = "form"
+fields = [
+  { name = "theme", value = "dark" },
+  { name = "area", value = "{{area}}" },
+  { name = "beta", value = "on", enabled = false },
+]
+
+[[asserts]]
+jsonpath = "$.method"
+equals = "PUT"
+
+[[asserts]]
+jsonpath = "$.body"
+contains = "theme=dark"
