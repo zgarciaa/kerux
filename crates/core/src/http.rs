@@ -12,16 +12,65 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-/// A request ready to go on the wire: variables resolved, auth applied.
+/// A request ready to go on the wire: variables resolved, the query string
+/// encoded into `url`, auth applied. [`crate::prepare`] builds it from a
+/// request file; the CLI and the GUI never build one by hand.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PreparedRequest {
     /// Any HTTP method token (`GET`, `POST`, or a custom one).
     pub method: String,
+    /// With its query string, percent-encoded.
     pub url: String,
     /// In order; a name may repeat.
     pub headers: Vec<(String, String)>,
     /// Empty: no body.
     pub body: Vec<u8>,
+    pub options: SendOptions,
+}
+
+/// How a request is sent: not part of the request file
+/// ([Q28](../../../docs/open-questions.md#q28)); the caller sets them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SendOptions {
+    /// The most the whole exchange may take, from sending the request to
+    /// the last byte of the response body, redirects included. `None`: no
+    /// limit.
+    pub timeout: Option<Duration>,
+    pub redirects: Redirects,
+}
+
+/// [Q28](../../../docs/open-questions.md#q28): 30 seconds.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// [Q28](../../../docs/open-questions.md#q28): 10, reqwest's and
+/// Postman's default.
+pub const DEFAULT_MAX_REDIRECTS: u32 = 10;
+
+impl Default for SendOptions {
+    fn default() -> Self {
+        SendOptions {
+            timeout: Some(DEFAULT_TIMEOUT),
+            redirects: Redirects::default(),
+        }
+    }
+}
+
+/// What a `3xx` response with a `Location` does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Redirects {
+    /// Sends the next request, up to `max` times; one more redirect fails
+    /// with [`HttpError::TooManyRedirects`].
+    Follow { max: u32 },
+    /// The `3xx` response is the response.
+    Manual,
+}
+
+impl Default for Redirects {
+    fn default() -> Self {
+        Redirects::Follow {
+            max: DEFAULT_MAX_REDIRECTS,
+        }
+    }
 }
 
 impl PreparedRequest {
@@ -61,6 +110,10 @@ pub enum HttpError {
     Cancelled,
     /// The request could not be built: a bad method, URL or header.
     InvalidRequest(String),
+    /// [`SendOptions::timeout`] ran out before the last byte of the body.
+    Timeout(Duration),
+    /// A redirect came after following [`Redirects::Follow`]'s `max`.
+    TooManyRedirects { max: u32 },
     /// Connecting, TLS, writing the request or reading the response failed.
     Network(String),
     /// The client failed: its engine stopped or a request task panicked.
@@ -72,6 +125,10 @@ impl fmt::Display for HttpError {
         match self {
             HttpError::Cancelled => write!(f, "cancelled"),
             HttpError::InvalidRequest(why) => write!(f, "invalid request: {why}"),
+            HttpError::Timeout(after) => write!(f, "timed out after {after:?}"),
+            HttpError::TooManyRedirects { max } => {
+                write!(f, "too many redirects (more than {max})")
+            }
             HttpError::Network(why) => write!(f, "network error: {why}"),
             HttpError::Engine(why) => write!(f, "HTTP engine error: {why}"),
         }

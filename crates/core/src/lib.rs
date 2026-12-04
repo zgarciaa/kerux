@@ -9,6 +9,7 @@
 pub mod commands;
 pub mod http;
 pub mod model;
+pub mod prepare;
 pub mod slug;
 pub mod storage;
 pub mod vars;
@@ -16,6 +17,8 @@ pub mod view;
 
 pub use commands::{CommandError, Commands};
 pub use http::{
-    Canceller, HttpClient, HttpError, MAX_BODY_BYTES, PreparedRequest, RequestHandle, Response,
+    Canceller, DEFAULT_MAX_REDIRECTS, DEFAULT_TIMEOUT, HttpClient, HttpError, MAX_BODY_BYTES,
+    PreparedRequest, Redirects, RequestHandle, Response, SendOptions,
 };
+pub use prepare::{prepare, prepare_request};
 pub use storage::{Expect, FileRef, OpenError, Storage, Trash, WriteError};

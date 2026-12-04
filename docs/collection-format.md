@@ -223,7 +223,10 @@ A **param** is an inline table `{ name = "…", value = "…" }` with an
 optional `enabled = false`; a disabled param is kept in the file and not
 sent. Names may repeat (`tag=a&tag=b`, two `Accept` headers); order is kept.
 Values are written as the user sees them, not percent-encoded: Kerux encodes
-query values when it sends the request.
+query values when it sends the request. Query names and values are encoded
+as URI components: every byte but `A-Z a-z 0-9 - . _ ~` becomes `%XX` (a
+space is `%20`, a `%` is `%25`). A query param with an empty value is sent
+as its name alone (`?flag`).
 
 The query string lives in `query`, not in `url`, so that one changed
 parameter is a one-line diff and disabled parameters have a place. A `url`

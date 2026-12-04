@@ -9,7 +9,21 @@ working.
 
 ## Open
 
-_None._ The next question is Q28.
+The next question is Q29.
+
+### Q28
+
+**Timeout and redirect settings per request.** Phase 1 milestone 7 asks
+for a timeout and for redirects "followed up to a limit by default,
+configurable per request", but spec v1 has no field for either. *Proposed
+(2026-12-04, followed by milestone 7):* they are not in the collection
+file in spec v1. `PreparedRequest` carries `SendOptions` (timeout,
+redirects) that the caller sets: the CLI from flags, the GUI from its
+settings, when those land. Defaults: a 30 s timeout over the whole
+exchange (redirects and the body included), and redirects followed up to
+10 (reqwest's and Postman's default; one more is an error). A request-level
+setting in the file waits for spec v2 and for users asking. Blocks: nothing
+(milestone 7 is built on this answer; changing the defaults is one line).
 
 ## Answered
 
