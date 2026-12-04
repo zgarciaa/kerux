@@ -1,0 +1,3 @@
+name = "Find user (by email)"
+method = "GET"
+url = "{{base_url}}/echo"

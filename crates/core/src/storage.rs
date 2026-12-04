@@ -1,18 +1,25 @@
-//! The `Storage` trait and the rules of spec v1 that any implementation
-//! applies when it builds a [`Collection`]: display order
+//! The `Storage` and `Trash` traits and the rules of spec v1 that any
+//! implementation applies when it builds a [`Collection`]: display order
 //! ([spec](../../../docs/collection-format.md#order)) and the portability of
 //! file paths ([spec](../../../docs/collection-format.md#file-paths)).
-//! Reading the files is the implementation's job (`kerux-storage` for
-//! collection folders); this module does no I/O.
+//! Reading and writing the files is the implementation's job
+//! (`kerux-storage` for collection folders); this module does no I/O.
+//! What to write, and when, is decided by [`crate::commands`].
 
 use std::collections::HashMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use crate::model::{Body, Collection, FileError, Item, PartContent, Request, Warning};
+use crate::model::{
+    Body, Collection, CollectionFile, Environment, FileError, FolderFile, Item, PartContent,
+    Request, Revision, Warning,
+};
 
-/// Loads collections. Calls block on file I/O: run them on the engine
-/// thread or a background executor, never on the UI thread.
+/// Loads and writes collections. Calls block on file I/O: run them on the
+/// engine thread or a background executor, never on the UI thread.
+///
+/// Paths other than `root` are relative to the collection folder, with `/`
+/// separators and no trailing `/`: `users/create-user.toml`, `users`.
 pub trait Storage: Send + Sync {
     /// Loads the collection at `path`: the folder that holds
     /// `collection.toml`, or that file itself.
@@ -20,8 +27,100 @@ pub trait Storage: Send + Sync {
     /// A request, folder or environment file that does not load is part of
     /// the result ([`Item::Broken`], [`Collection::broken_environments`]);
     /// only a collection that cannot be opened at all is an error.
-    fn open(&self, path: &std::path::Path) -> Result<Collection, OpenError>;
+    fn open(&self, path: &Path) -> Result<Collection, OpenError>;
+
+    /// Writes `file` at `path`, atomically (a reader sees the old file or
+    /// the new one, never a mix), and returns the new revision.
+    ///
+    /// An existing file is edited, not re-serialized: comments, blank lines
+    /// and the order of the user's keys stay, and only values that changed
+    /// are rewritten; a file whose contents do not change is not written.
+    /// `expect` says what must be on disk first: a file that does not match
+    /// is a [`WriteError::Conflict`] and nothing is written.
+    fn write(
+        &self,
+        root: &Path,
+        path: &str,
+        file: FileRef<'_>,
+        expect: Expect,
+    ) -> Result<Revision, WriteError>;
+
+    /// Checks that the file at `path` matches `expect`, writing nothing:
+    /// [`WriteError::Conflict`] otherwise. Done before a delete.
+    fn check(&self, root: &Path, path: &str, expect: Expect) -> Result<(), WriteError>;
+
+    /// Renames or moves the file or directory `from` to `to`, whose parent
+    /// directory exists. Never replaces anything: [`WriteError::Exists`]
+    /// when `to` is taken (a change of case only is allowed).
+    fn rename(&self, root: &Path, from: &str, to: &str) -> Result<(), WriteError>;
+
+    /// Creates the directory `path`, whose parent exists:
+    /// [`WriteError::Exists`] when the name is taken.
+    fn create_dir(&self, root: &Path, path: &str) -> Result<(), WriteError>;
 }
+
+/// Where deleted requests and folders go. `kerux-storage` deletes them for
+/// good (tests, the CLI); the GUI moves them to the OS trash
+/// ([Q21](../../../docs/open-questions.md#q21)).
+pub trait Trash: Send + Sync {
+    /// Removes the file or directory (with everything in it) at `path`.
+    fn remove(&self, path: &Path) -> std::io::Result<()>;
+}
+
+/// The contents of a file of the collection, to be written.
+#[derive(Clone, Copy, Debug)]
+pub enum FileRef<'a> {
+    Collection(&'a CollectionFile),
+    Folder(&'a FolderFile),
+    Request(&'a Request),
+    /// No command writes environments yet (the environment editor, Phase 2
+    /// milestone 9, will); they are written the same way.
+    Environment(&'a Environment),
+}
+
+/// What a write or a delete expects to find on disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Expect {
+    /// No file: it is being created.
+    New,
+    /// The file as it was loaded or last written.
+    Unchanged(Revision),
+}
+
+impl From<Option<Revision>> for Expect {
+    /// `None` (the file was not there when it was loaded) is [`Expect::New`].
+    fn from(revision: Option<Revision>) -> Self {
+        revision.map_or(Expect::New, Expect::Unchanged)
+    }
+}
+
+/// Why a write, rename or delete did not happen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WriteError {
+    /// The file changed on disk since it was loaded: edited, or removed.
+    /// Nothing was overwritten; reload the collection to see the change.
+    Conflict { path: String },
+    /// The name is taken: a write with [`Expect::New`] found a file there,
+    /// or a rename or new directory found its name used.
+    Exists { path: String },
+    /// The file system refused.
+    Io { path: String, message: String },
+}
+
+impl fmt::Display for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            WriteError::Conflict { path } => write!(
+                f,
+                "{path}: changed on disk since it was loaded; reload the collection,                  nothing was overwritten"
+            ),
+            WriteError::Exists { path } => write!(f, "{path}: already exists"),
+            WriteError::Io { path, message } => write!(f, "{path}: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for WriteError {}
 
 /// Why a collection could not be opened.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +159,14 @@ impl fmt::Display for OpenError {
 }
 
 impl std::error::Error for OpenError {}
+
+/// The file or directory at `path` (relative to `root`, with `/`
+/// separators) as a path of the platform.
+pub fn resolve(root: &Path, path: &str) -> PathBuf {
+    let mut out = root.to_path_buf();
+    out.extend(path.split('/').filter(|segment| !segment.is_empty()));
+    out
+}
 
 /// Puts a folder's entries in display order: those its `order` list names,
 /// in that order, then the rest sorted by name on disk (byte order of the
@@ -144,7 +251,8 @@ pub fn request_warnings(file: &str, request: &Request) -> Vec<Warning> {
 mod tests {
     use super::*;
     use crate::model::{
-        Auth, BrokenEntry, EntryKind, Folder, FolderFile, Method, Part, RequestEntry, Variables,
+        Auth, BrokenEntry, EntryKind, Folder, FolderFile, Method, Part, RequestEntry, Revision,
+        Variables,
     };
 
     fn request(body: Option<Body>) -> Request {
@@ -166,6 +274,7 @@ mod tests {
         Item::Request(RequestEntry {
             file_name: name.into(),
             request: request(None),
+            revision: Revision::of(b""),
         })
     }
 
@@ -173,6 +282,7 @@ mod tests {
         Item::Folder(Folder {
             dir_name: name.into(),
             file: FolderFile::default(),
+            revision: None,
             items: Vec::new(),
         })
     }
@@ -182,6 +292,7 @@ mod tests {
             kind,
             name: name.into(),
             error: FileError::new(name, "bad"),
+            revision: None,
         })
     }
 

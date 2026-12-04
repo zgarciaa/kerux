@@ -1,0 +1,36 @@
+name = "Create user"
+description = '''
+Creates a user.
+The body is JSON.'''
+method = "POST"
+url = "{{base_url}}/echo"
+query = [
+  { name = "resource", value = "{{resource}}" },
+]
+headers = [
+  { name = "Content-Type", value = "application/json; charset=utf-8" },
+]
+
+[variables]
+user_name = "Ada Lovelace"
+
+# Sent as written, variables resolved; Content-Type is application/json.
+[body]
+type = "json"
+content = '''
+{
+  "name": "{{user_name}}",
+  "email": "ada@example.com"
+}
+'''
+
+[[asserts]]
+status = [200, 201]
+
+[[asserts]]
+jsonpath = "$.method"
+equals = "POST"
+
+[[asserts]]
+jsonpath = "$.body"
+contains = "Ada Lovelace"

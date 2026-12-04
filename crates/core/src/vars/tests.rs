@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use super::*;
 use crate::model::{
     ApiKeyLocation, Auth, Body, CollectionFile, Environment, Folder, FolderFile, Item, Method,
-    Param, Part, PartContent, RequestEntry, SPEC_VERSION, Sensitive,
+    Param, Part, PartContent, RequestEntry, Revision, SPEC_VERSION, Sensitive,
 };
 
 const ID: &str = "0b6f6a3e-5d2c-4f1e-9a7b-3c8d2e1f4a50";
@@ -44,6 +44,7 @@ fn folder(dir_name: &str, variables: Variables, items: Vec<Item>) -> Item {
             variables,
             ..FolderFile::default()
         },
+        revision: None,
         items,
     })
 }
@@ -52,6 +53,7 @@ fn entry(file_name: &str, request: Request) -> Item {
     Item::Request(RequestEntry {
         file_name: file_name.into(),
         request,
+        revision: Revision::of(b""),
     })
 }
 
@@ -65,6 +67,7 @@ fn collection(
     request: Request,
 ) -> Collection {
     Collection {
+        root: std::path::PathBuf::from("test"),
         file: CollectionFile {
             version: SPEC_VERSION,
             id: CollectionId::try_from(ID.to_owned()).unwrap(),
@@ -74,6 +77,7 @@ fn collection(
             variables: collection,
             auth: Auth::None,
         },
+        revision: Revision::of(b""),
         items: vec![folder(
             "outer",
             outer,

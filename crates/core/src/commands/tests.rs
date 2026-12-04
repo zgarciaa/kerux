@@ -1,0 +1,652 @@
+//! The rules of the commands, against an in-memory storage that logs every
+//! file operation. The files themselves (bytes, comments, atomic writes)
+//! are tested in `kerux-storage` against `examples/basic`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use super::*;
+use crate::model::{Auth, BrokenEntry, CollectionId, FileError, Method, SPEC_VERSION, Warning};
+use crate::storage::OpenError;
+
+/// Files and directories by path, and a log of what was done to them.
+#[derive(Default)]
+struct Fake {
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    files: BTreeMap<String, Revision>,
+    dirs: BTreeSet<String>,
+    log: Vec<String>,
+}
+
+impl Fake {
+    fn log(&self) -> Vec<String> {
+        std::mem::take(&mut self.state.lock().unwrap().log)
+    }
+
+    fn file(&self, path: &str, revision: Revision) {
+        self.state
+            .lock()
+            .unwrap()
+            .files
+            .insert(path.to_owned(), revision);
+    }
+
+    fn matches(state: &State, path: &str, expect: Expect) -> bool {
+        match expect {
+            Expect::New => !state.files.contains_key(path),
+            Expect::Unchanged(revision) => state.files.get(path) == Some(&revision),
+        }
+    }
+}
+
+impl Storage for Fake {
+    fn open(&self, path: &Path) -> Result<Collection, OpenError> {
+        Err(OpenError::NotFound {
+            path: path.to_owned(),
+        })
+    }
+
+    fn write(
+        &self,
+        _root: &Path,
+        path: &str,
+        file: FileRef<'_>,
+        expect: Expect,
+    ) -> Result<Revision, WriteError> {
+        let mut state = self.state.lock().unwrap();
+        if !Fake::matches(&state, path, expect) {
+            return Err(match expect {
+                Expect::New => WriteError::Exists {
+                    path: path.to_owned(),
+                },
+                Expect::Unchanged(_) => WriteError::Conflict {
+                    path: path.to_owned(),
+                },
+            });
+        }
+        let revision = Revision::of(format!("{file:?}").as_bytes());
+        state.files.insert(path.to_owned(), revision);
+        let what = match file {
+            FileRef::Collection(file) => format!("order {:?}", file.order),
+            FileRef::Folder(file) => format!("name {:?} order {:?}", file.name, file.order),
+            FileRef::Request(request) => format!("name {:?}", request.name),
+            FileRef::Environment(environment) => format!("name {:?}", environment.name),
+        };
+        state.log.push(format!("write {path}: {what}"));
+        Ok(revision)
+    }
+
+    fn check(&self, _root: &Path, path: &str, expect: Expect) -> Result<(), WriteError> {
+        let mut state = self.state.lock().unwrap();
+        state.log.push(format!("check {path}"));
+        if Fake::matches(&state, path, expect) {
+            Ok(())
+        } else {
+            Err(WriteError::Conflict {
+                path: path.to_owned(),
+            })
+        }
+    }
+
+    fn rename(&self, _root: &Path, from: &str, to: &str) -> Result<(), WriteError> {
+        let mut state = self.state.lock().unwrap();
+        if state.files.contains_key(to) || state.dirs.contains(to) {
+            return Err(WriteError::Exists {
+                path: to.to_owned(),
+            });
+        }
+        let moved: Vec<String> = state
+            .files
+            .keys()
+            .filter(|path| is_under(path, from))
+            .cloned()
+            .collect();
+        for path in moved {
+            let revision = state.files.remove(&path).unwrap();
+            state
+                .files
+                .insert(format!("{to}{}", &path[from.len()..]), revision);
+        }
+        if state.dirs.remove(from) {
+            state.dirs.insert(to.to_owned());
+        }
+        state.log.push(format!("rename {from} -> {to}"));
+        Ok(())
+    }
+
+    fn create_dir(&self, _root: &Path, path: &str) -> Result<(), WriteError> {
+        let mut state = self.state.lock().unwrap();
+        if state.dirs.contains(path) || state.files.contains_key(path) {
+            return Err(WriteError::Exists {
+                path: path.to_owned(),
+            });
+        }
+        state.dirs.insert(path.to_owned());
+        state.log.push(format!("mkdir {path}"));
+        Ok(())
+    }
+}
+
+impl Trash for Fake {
+    fn remove(&self, path: &Path) -> std::io::Result<()> {
+        let path = path
+            .strip_prefix("root")
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let mut state = self.state.lock().unwrap();
+        state.files.retain(|file, _| !is_under(file, &path));
+        state.dirs.retain(|dir| !is_under(dir, &path));
+        state.log.push(format!("remove {path}"));
+        Ok(())
+    }
+}
+
+fn request(name: &str) -> Request {
+    Request {
+        name: name.into(),
+        description: None,
+        method: Method::try_from("GET".to_owned()).unwrap(),
+        url: "http://127.0.0.1:8787/echo".into(),
+        query: Vec::new(),
+        headers: Vec::new(),
+        variables: Default::default(),
+        auth: Auth::Inherit,
+        body: None,
+        asserts: Vec::new(),
+    }
+}
+
+fn rev(path: &str) -> Revision {
+    Revision::of(path.as_bytes())
+}
+
+fn entry(dir: &str, file_name: &str, name: &str) -> Item {
+    Item::Request(RequestEntry {
+        file_name: file_name.into(),
+        request: request(name),
+        revision: rev(&join(dir, file_name)),
+    })
+}
+
+/// The tree, with the same files in the fake:
+///
+/// ```text
+/// collection.toml   order = ["b.toml", "users/", "a.toml"]
+/// a.toml, b.toml
+/// users/            folder.toml with order ["log-in.toml", "create-user.toml"]
+///   create-user.toml, log-in.toml
+///   admin/          no folder.toml, no order
+///     purge.toml
+/// ```
+fn setup() -> (Fake, Collection) {
+    let fake = Fake::default();
+    let admin = Folder {
+        dir_name: "admin".into(),
+        file: FolderFile::default(),
+        revision: None,
+        items: vec![entry("users/admin", "purge.toml", "Purge")],
+    };
+    let users = Folder {
+        dir_name: "users".into(),
+        file: FolderFile {
+            name: Some("Users".into()),
+            order: vec!["log-in.toml".into(), "create-user.toml".into()],
+            ..FolderFile::default()
+        },
+        revision: Some(rev("users/folder.toml")),
+        items: vec![
+            entry("users", "log-in.toml", "Log in"),
+            entry("users", "create-user.toml", "Create user"),
+            Item::Folder(admin),
+        ],
+    };
+    let collection = Collection {
+        root: PathBuf::from("root"),
+        file: CollectionFile {
+            version: SPEC_VERSION,
+            id: CollectionId::try_from("0b6f6a3e-5d2c-4f1e-9a7b-3c8d2e1f4a50".to_owned()).unwrap(),
+            name: "Test".into(),
+            description: None,
+            order: vec!["b.toml".into(), "users/".into(), "a.toml".into()],
+            variables: Default::default(),
+            auth: Auth::None,
+        },
+        revision: rev(COLLECTION_FILE),
+        items: vec![
+            entry("", "b.toml", "B"),
+            Item::Folder(users),
+            entry("", "a.toml", "A"),
+        ],
+        environments: BTreeMap::new(),
+        broken_environments: BTreeMap::new(),
+        warnings: Vec::new(),
+    };
+    for path in [
+        COLLECTION_FILE,
+        "a.toml",
+        "b.toml",
+        "users/folder.toml",
+        "users/create-user.toml",
+        "users/log-in.toml",
+        "users/admin/purge.toml",
+    ] {
+        fake.file(path, rev(path));
+    }
+    fake.state.lock().unwrap().dirs = ["users", "users/admin"].map(String::from).into();
+    (fake, collection)
+}
+
+fn names(items: &[Item]) -> Vec<String> {
+    items.iter().map(Item::order_name).collect()
+}
+
+fn folder<'c>(collection: &'c Collection, dir: &str) -> &'c Folder {
+    let mut items = &collection.items;
+    let mut found = None;
+    for segment in dir.split('/') {
+        found = items.iter().find_map(|item| match item {
+            Item::Folder(folder) if folder.dir_name == segment => Some(folder),
+            _ => None,
+        });
+        items = &found.unwrap().items;
+    }
+    found.unwrap()
+}
+
+#[test]
+fn a_new_request_is_appended_to_the_order_list() {
+    let (fake, mut c) = setup();
+    let commands = Commands::new(&fake, &fake);
+    let path = commands
+        .create_request(&mut c, "users/", request("Find user (by email)"), None)
+        .unwrap();
+    assert_eq!(path, "users/find-user-by-email.toml");
+    assert_eq!(
+        fake.log(),
+        [
+            "write users/find-user-by-email.toml: name \"Find user (by email)\"",
+            "write users/folder.toml: name Some(\"Users\") order [\"log-in.toml\", \
+             \"create-user.toml\", \"find-user-by-email.toml\"]",
+        ]
+    );
+    let users = folder(&c, "users");
+    assert_eq!(
+        names(&users.items),
+        [
+            "log-in.toml",
+            "create-user.toml",
+            "find-user-by-email.toml",
+            "admin/"
+        ]
+    );
+    assert_eq!(
+        c.request("users/find-user-by-email.toml").unwrap().name,
+        "Find user (by email)"
+    );
+}
+
+#[test]
+fn a_folder_without_order_keeps_sorting_by_name() {
+    let (fake, mut c) = setup();
+    let commands = Commands::new(&fake, &fake);
+    let path = commands
+        .create_request(&mut c, "users/admin", request("Archive"), None)
+        .unwrap();
+    assert_eq!(path, "users/admin/archive.toml");
+    // No folder.toml is written: the folder has no `order` to keep.
+    assert_eq!(
+        fake.log(),
+        ["write users/admin/archive.toml: name \"Archive\""]
+    );
+    assert_eq!(
+        names(&folder(&c, "users/admin").items),
+        ["archive.toml", "purge.toml"]
+    );
+
+    // With an index, the folder gets an `order` and a folder.toml.
+    commands
+        .create_request(&mut c, "users/admin", request("Zap"), Some(0))
+        .unwrap();
+    assert_eq!(
+        fake.log(),
+        [
+            "write users/admin/zap.toml: name \"Zap\"",
+            "write users/admin/folder.toml: name None order [\"zap.toml\", \"archive.toml\", \
+             \"purge.toml\"]",
+        ]
+    );
+    assert_eq!(
+        names(&folder(&c, "users/admin").items),
+        ["zap.toml", "archive.toml", "purge.toml"]
+    );
+    assert!(folder(&c, "users/admin").revision.is_some());
+}
+
+#[test]
+fn colliding_names_get_the_first_free_suffix() {
+    let (fake, mut c) = setup();
+    // On disk but not in the tree (written after the collection loaded).
+    fake.file("users/create-user-2.toml", rev("x"));
+    let commands = Commands::new(&fake, &fake);
+    let path = commands
+        .create_request(&mut c, "users", request("CREATE user"), None)
+        .unwrap();
+    assert_eq!(path, "users/create-user-3.toml");
+    let log = fake.log();
+    assert_eq!(
+        log[0],
+        "write users/create-user-3.toml: name \"CREATE user\""
+    );
+
+    let path = commands
+        .create_folder(&mut c, "", "Users", Some(1))
+        .unwrap();
+    assert_eq!(path, "users-2/");
+    assert_eq!(
+        fake.log(),
+        [
+            "mkdir users-2",
+            "write users-2/folder.toml: name Some(\"Users\") order []",
+            "write collection.toml: order [\"b.toml\", \"users-2/\", \"users/\", \"a.toml\"]",
+        ]
+    );
+}
+
+#[test]
+fn reorder_writes_the_whole_display_order_once() {
+    let (fake, mut c) = setup();
+    let commands = Commands::new(&fake, &fake);
+    commands.reorder(&mut c, "a.toml", 0).unwrap();
+    assert_eq!(
+        fake.log(),
+        ["write collection.toml: order [\"a.toml\", \"b.toml\", \"users/\"]"]
+    );
+    assert_eq!(names(&c.items), ["a.toml", "b.toml", "users/"]);
+    // Already there, or past the end of a folder whose last entry it is.
+    commands.reorder(&mut c, "a.toml", 0).unwrap();
+    commands.reorder(&mut c, "users/", 99).unwrap();
+    assert!(fake.log().is_empty());
+
+    // A folder with no `order` gets one.
+    commands
+        .create_request(&mut c, "users/admin", request("Archive"), None)
+        .unwrap();
+    fake.log();
+    commands
+        .reorder(&mut c, "users/admin/archive.toml", 5)
+        .unwrap();
+    assert_eq!(
+        fake.log(),
+        ["write users/admin/folder.toml: name None order [\"purge.toml\", \"archive.toml\"]"]
+    );
+}
+
+#[test]
+fn rename_writes_the_name_then_renames_the_file_then_the_order() {
+    let (fake, mut c) = setup();
+    let commands = Commands::new(&fake, &fake);
+    let path = commands
+        .rename(&mut c, "users/log-in.toml", "Sign in")
+        .unwrap();
+    assert_eq!(path, "users/sign-in.toml");
+    assert_eq!(
+        fake.log(),
+        [
+            "write users/log-in.toml: name \"Sign in\"",
+            "rename users/log-in.toml -> users/sign-in.toml",
+            "write users/folder.toml: name Some(\"Users\") order [\"sign-in.toml\", \
+             \"create-user.toml\"]",
+        ]
+    );
+    assert_eq!(c.request("users/sign-in.toml").unwrap().name, "Sign in");
+    assert!(c.request("users/log-in.toml").is_none());
+
+    // Same slug: the file keeps its name. Same name: nothing at all.
+    let path = commands
+        .rename(&mut c, "users/sign-in.toml", "Sign-in")
+        .unwrap();
+    assert_eq!(path, "users/sign-in.toml");
+    assert_eq!(fake.log(), ["write users/sign-in.toml: name \"Sign-in\""]);
+    commands
+        .rename(&mut c, "users/sign-in.toml", "Sign-in")
+        .unwrap();
+    assert!(fake.log().is_empty());
+
+    // A folder: its folder.toml, its directory, the collection's order.
+    let path = commands.rename(&mut c, "users/", "People").unwrap();
+    assert_eq!(path, "people/");
+    assert_eq!(
+        fake.log(),
+        [
+            "write users/folder.toml: name Some(\"People\") order [\"sign-in.toml\", \
+             \"create-user.toml\"]",
+            "rename users -> people",
+            "write collection.toml: order [\"b.toml\", \"people/\", \"a.toml\"]",
+        ]
+    );
+    assert_eq!(c.request("people/admin/purge.toml").unwrap().name, "Purge");
+    // A request renamed to a sibling's slug takes a suffix.
+    let path = commands
+        .rename(&mut c, "people/sign-in.toml", "Create user")
+        .unwrap();
+    assert_eq!(path, "people/create-user-2.toml");
+}
+
+#[test]
+fn move_keeps_the_name_and_updates_both_order_lists() {
+    let (fake, mut c) = setup();
+    let commands = Commands::new(&fake, &fake);
+    let path = commands
+        .move_to(&mut c, "users/create-user.toml", "", Some(1))
+        .unwrap();
+    assert_eq!(path, "create-user.toml");
+    assert_eq!(
+        fake.log(),
+        [
+            "rename users/create-user.toml -> create-user.toml",
+            "write users/folder.toml: name Some(\"Users\") order [\"log-in.toml\"]",
+            "write collection.toml: order [\"b.toml\", \"create-user.toml\", \"users/\", \
+             \"a.toml\"]",
+        ]
+    );
+    assert_eq!(
+        names(&c.items),
+        ["b.toml", "create-user.toml", "users/", "a.toml"]
+    );
+
+    // Into a folder with a sibling of the same name, and no `order`.
+    fake.file("users/admin/b.toml", rev("x"));
+    let path = commands
+        .move_to(&mut c, "b.toml", "users/admin/", None)
+        .unwrap();
+    assert_eq!(path, "users/admin/b-2.toml");
+    // The fake refused `users/admin/b.toml`, taken on disk, and logged
+    // only the rename that happened.
+    assert_eq!(
+        fake.log(),
+        [
+            "rename b.toml -> users/admin/b-2.toml",
+            "write collection.toml: order [\"create-user.toml\", \"users/\", \"a.toml\"]",
+        ]
+    );
+
+    // A folder cannot go into itself.
+    assert_eq!(
+        commands.move_to(&mut c, "users/", "users/admin", None),
+        Err(CommandError::IntoItself {
+            path: "users/".into()
+        })
+    );
+    assert_eq!(
+        commands.move_to(&mut c, "users/", "a.toml", None),
+        Err(CommandError::NotAFolder {
+            path: "a.toml".into()
+        })
+    );
+    // Within its folder, a move is a reorder.
+    let path = commands.move_to(&mut c, "a.toml", "", Some(0)).unwrap();
+    assert_eq!(path, "a.toml");
+    assert_eq!(
+        fake.log(),
+        ["write collection.toml: order [\"a.toml\", \"create-user.toml\", \"users/\"]"]
+    );
+}
+
+#[test]
+fn delete_checks_every_loaded_file_first() {
+    let (fake, mut c) = setup();
+    let commands = Commands::new(&fake, &fake);
+    commands.delete(&mut c, "users/").unwrap();
+    assert_eq!(
+        fake.log(),
+        [
+            "check users/folder.toml",
+            "check users/log-in.toml",
+            "check users/create-user.toml",
+            "check users/admin/folder.toml",
+            "check users/admin/purge.toml",
+            "remove users",
+            "write collection.toml: order [\"b.toml\", \"a.toml\"]",
+        ]
+    );
+    assert_eq!(names(&c.items), ["b.toml", "a.toml"]);
+
+    // A file edited behind the model's back stops the delete.
+    fake.file("a.toml", rev("edited"));
+    assert_eq!(
+        commands.delete(&mut c, "a.toml"),
+        Err(CommandError::Conflict {
+            path: "a.toml".into()
+        })
+    );
+    assert_eq!(fake.log(), ["check a.toml"]);
+    assert_eq!(names(&c.items), ["b.toml", "a.toml"]);
+}
+
+#[test]
+fn saving_writes_only_changes_and_refuses_conflicts() {
+    let (fake, mut c) = setup();
+    let commands = Commands::new(&fake, &fake);
+    commands
+        .save_request(&mut c, "a.toml", request("A"))
+        .unwrap();
+    assert!(fake.log().is_empty());
+
+    let mut changed = request("A");
+    changed.url = "http://127.0.0.1:8787/json/10".into();
+    commands
+        .save_request(&mut c, "a.toml", changed.clone())
+        .unwrap();
+    assert_eq!(fake.log(), ["write a.toml: name \"A\""]);
+    assert_eq!(c.request("a.toml"), Some(&changed));
+
+    fake.file("b.toml", rev("edited"));
+    assert_eq!(
+        commands.save_request(&mut c, "b.toml", changed),
+        Err(CommandError::Conflict {
+            path: "b.toml".into()
+        })
+    );
+    assert_eq!(
+        c.request("b.toml").unwrap().url,
+        "http://127.0.0.1:8787/echo"
+    );
+
+    let mut file = c.file.clone();
+    file.id = CollectionId::try_from("11111111-2222-4333-8444-555555555555".to_owned()).unwrap();
+    assert_eq!(
+        commands.save_collection(&mut c, file),
+        Err(CommandError::Immutable { key: "id" })
+    );
+}
+
+#[test]
+fn stale_order_names_are_dropped_when_the_list_is_written() {
+    let (fake, mut c) = setup();
+    c.file.order.insert(0, "gone.toml".into());
+    c.file.order.push("b.toml".into());
+    let commands = Commands::new(&fake, &fake);
+    commands
+        .create_request(&mut c, "", request("C"), None)
+        .unwrap();
+    assert_eq!(
+        fake.log(),
+        [
+            "write c.toml: name \"C\"",
+            "write collection.toml: order [\"b.toml\", \"users/\", \"a.toml\", \"c.toml\"]",
+        ]
+    );
+}
+
+#[test]
+fn broken_entries_can_move_and_be_deleted_but_not_renamed() {
+    let (fake, mut c) = setup();
+    c.items.push(Item::Broken(BrokenEntry {
+        kind: EntryKind::Request,
+        name: "bad.toml".into(),
+        error: FileError::new("bad.toml", "expected `=`"),
+        revision: Some(rev("bad.toml")),
+    }));
+    c.warnings
+        .push(Warning::new("users/log-in.toml", "absolute path"));
+    fake.file("bad.toml", rev("bad.toml"));
+    let commands = Commands::new(&fake, &fake);
+    assert_eq!(
+        commands.rename(&mut c, "bad.toml", "Good"),
+        Err(CommandError::Broken {
+            path: "bad.toml".into()
+        })
+    );
+    assert_eq!(
+        commands.save_request(&mut c, "bad.toml", request("X")),
+        Err(CommandError::Broken {
+            path: "bad.toml".into()
+        })
+    );
+    let path = commands.move_to(&mut c, "bad.toml", "users", None).unwrap();
+    assert_eq!(path, "users/bad.toml");
+    let users = folder(&c, "users");
+    let Some(Item::Broken(broken)) = users.items.iter().find(|i| i.disk_name() == "bad.toml")
+    else {
+        panic!("bad.toml moved")
+    };
+    assert_eq!(broken.error.path, "users/bad.toml");
+    fake.log();
+
+    // Warnings follow their files.
+    commands.rename(&mut c, "users/", "People").unwrap();
+    assert_eq!(c.warnings[0].path, "people/log-in.toml");
+    commands.delete(&mut c, "people/bad.toml").unwrap();
+    assert!(fake.log().contains(&"check people/bad.toml".to_owned()));
+    commands.delete(&mut c, "people").unwrap();
+    assert!(c.warnings.is_empty());
+}
+
+#[test]
+fn names_and_paths_are_checked() {
+    let (fake, mut c) = setup();
+    let commands = Commands::new(&fake, &fake);
+    assert_eq!(
+        commands.create_request(&mut c, "", request("  "), None),
+        Err(CommandError::EmptyName)
+    );
+    assert_eq!(
+        commands.create_folder(&mut c, "nope", "X", None),
+        Err(CommandError::NotFound {
+            path: "nope/".into()
+        })
+    );
+    assert_eq!(
+        commands.rename(&mut c, "users/nope.toml", "X"),
+        Err(CommandError::NotFound {
+            path: "users/nope.toml".into()
+        })
+    );
+    assert!(fake.log().is_empty());
+}

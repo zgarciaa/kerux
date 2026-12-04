@@ -9,10 +9,13 @@ Collections are files people commit to Git, so the format is a public
 contract: a change that loses data on save or produces noisy diffs is a bug.
 
 **Status:** TOML, spec v1 (Phase 0 milestone 7,
-`docs/phase-0/m07-collection-format.md`). The model, reader and writer land
-in Phase 1 milestones 3, 5 and 6; until they exist, a format change touches
-the spec, `examples/` and `crates/storage/tests/examples.rs` (round trip,
-key order, order lists) only, and steps 4–5 below wait for them.
+`docs/phase-0/m07-collection-format.md`). The model (`crates/core/src/model`),
+reader (`crates/storage/src/folder.rs`) and writer exist since Phase 1
+milestones 3, 5 and 6. The writer: `crates/storage/src/render.rs` (the
+canonical layout of each file kind and its key order), `edit.rs` (the
+format-preserving three-way merge), `write.rs` (conflicts, atomic writes);
+the commands that decide what to write are `crates/core/src/commands.rs`.
+A new field needs a line in `render.rs` and in its `key_order`.
 
 ## Where things live
 
@@ -34,8 +37,13 @@ key order, order lists) only, and steps 4–5 below wait for them.
 2. Add or update a file in `examples/` that uses the change.
 3. Tests first:
    - the example deserializes into the model;
-   - load → save is byte-identical for every file in `examples/`;
-   - a golden-file test for any command that writes the new field;
+   - load → save is byte-identical for every file in `examples/`
+     (`crates/storage/tests/write.rs`);
+   - a golden-file test for any command that writes the new field
+     (`crates/storage/tests/commands.rs`, golden files in
+     `crates/storage/tests/golden/<case>/`; regenerate with
+     `KERUX_BLESS=1 cargo test -p kerux-storage --test commands` and review
+     the diff);
    - an older-version file still loads (if `version` moved).
 4. Implement it in `core` (model) and `storage` (I/O). Rules:
    - Stable key order and one field per line, so a one-value change is a

@@ -1,0 +1,24 @@
+name = "Import items"
+method = "POST"
+url = "{{base_url}}/echo"
+
+[body]
+type = "xml"
+content = '''
+<items area="{{area}}">
+  <item id="1">First</item>
+</items>
+'''
+
+[[asserts]]
+header = "Content-Length"
+exists = true
+
+[[asserts]]
+header = "Content-Type"
+equals = "application/json"
+
+# The folder's API key went as a header.
+[[asserts]]
+jsonpath = "$.headers[?@[0] == 'x-api-key']"
+exists = true

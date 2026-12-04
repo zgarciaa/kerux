@@ -1,0 +1,23 @@
+# The fixture collection of docs/collection-format.md (spec v1). Its
+# requests target bench-server: cargo xtask bench-server --port 8787
+version = 1
+id = "0b6f6a3e-5d2c-4f1e-9a7b-3c8d2e1f4a50"
+name = "Basic"
+description = "Every part of spec v1 once, against bench-server."
+order = [
+  "get-items.toml",
+  "users/",
+  "administration/",
+]
+
+[variables]
+base_url = "http://127.0.0.1:8787"
+api_version = "v1"
+# A secret of the collection, shared by every environment. A runner reads it
+# from KERUX_SECRET_API_KEY.
+api_key = { secret = true }
+
+# Inherited by every request that does not set its own auth.
+[auth]
+type = "bearer"
+token = "{{api_token}}"

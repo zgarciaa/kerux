@@ -1,0 +1,18 @@
+name = "Admin"
+description = "The other body types, sent with the folder's API key."
+order = [
+  "import-items.toml",
+  "send-note.toml",
+  "update-settings.toml",
+  "upload-archive.toml",
+]
+
+[variables]
+area = "admin"
+
+# Replaces the collection's Bearer auth for every request in this folder.
+[auth]
+type = "api_key"
+name = "X-Api-Key"
+value = "{{api_key}}"
+in = "header"

@@ -3,10 +3,20 @@
 //!
 //! [`FolderStorage`] reads a collection folder of spec v1
 //! ([docs/collection-format.md](../../../docs/collection-format.md)) into the
-//! model. Every file is parsed on its own: one that does not load becomes a
-//! broken entry with its path, line and column, and the rest of the
-//! collection loads. Files the spec does not name are ignored.
+//! model, and writes it back. Every file is parsed on its own: one that does
+//! not load becomes a broken entry with its path, line and column, and the
+//! rest of the collection loads. Files the spec does not name are ignored.
+//!
+//! Writes edit the file on disk with `toml_edit` instead of re-serializing
+//! it, so comments and the user's layout survive and a one-value change is
+//! a one-line diff; they are atomic, and refuse to overwrite a file that
+//! changed since it was loaded. [`Permanent`] deletes for good.
 
+mod atomic;
+mod edit;
 mod folder;
+mod render;
+mod write;
 
 pub use folder::FolderStorage;
+pub use write::Permanent;
