@@ -30,11 +30,10 @@ tokio = { version = "1", default-features = false, features = ["rt", "net"] }
 
 # Collection files (kerux-storage): TOML, edited format-preserving so that
 # saving keeps the user's comments (docs/adr/0001-collection-format.md).
-# A dev-dependency in Phase 0 (round trip of examples/basic); a normal one
-# from Phase 1 milestone 5.
+# A dev-dependency until it writes files (Phase 1 milestone 6); reading goes
+# through `toml` below.
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
-# Reads collection files into the model through serde (kerux-storage). A
-# dev-dependency until Phase 1 milestone 5, like toml_edit.
+# Reads collection files into the model through serde (kerux-storage).
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
 
 # HTTP client (kerux-http). rustls only, no OpenSSL; the crypto provider is
