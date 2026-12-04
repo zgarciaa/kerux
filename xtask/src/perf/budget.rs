@@ -26,6 +26,10 @@ pub const CANCEL_ACK_MS: Limit = Limit::AtMost(50.0);
 /// `kerux run` vs curl, mean per request over 1,000 requests on one
 /// connection, startup paid once on each side: < 5 ms (Q8).
 pub const CLI_OVERHEAD_MS: Limit = Limit::Below(5.0);
+/// Loading a generated collection of 1,000 requests, median: < 200 ms.
+/// A criterion of Phase 1 milestone 5, not a row of the roadmap's budget
+/// (it becomes one only if Phase 2's idle measurement needs it).
+pub const LOAD_COLLECTION_MS: Limit = Limit::Below(200.0);
 
 /// A budget line's limit.
 #[derive(Clone, Copy, Debug, PartialEq)]

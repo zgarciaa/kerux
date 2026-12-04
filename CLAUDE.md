@@ -101,6 +101,7 @@ cargo xtask bench-server --port 8787         # [P0 m4] local server: /hang, /jso
 cargo xtask perf-bench --scenario cancel     # [P0 m5]
 cargo xtask perf-bench --scenario large-json # [P0 m6] 10 MB JSON
 cargo xtask perf-bench --scenario cli-overhead   # [P1 m2] vs curl
+cargo xtask perf-bench --scenario load-collection   # [P1 m5] 1,000 requests from disk
 cargo run -p kerux-cli -- run examples/basic # [P1 m14] the `kerux` binary
 cargo xtask screenshot                       # [P2 m3] window captures per theme and scale
 ```

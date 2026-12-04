@@ -487,3 +487,24 @@ fn non_portable_file_paths_load_with_a_warning() {
         warnings[1]
     );
 }
+
+#[test]
+fn the_generated_collection_of_perf_bench_loads_whole() {
+    let dir = scratch("generated");
+    xtask::fixtures::collection(&dir.join("c"), 1000).unwrap();
+    let collection = open(&dir.join("c"));
+    assert!(collection.errors().is_empty(), "{:?}", errors(&collection));
+    assert!(collection.warnings.is_empty());
+    let requests = collection.requests();
+    assert_eq!(requests.len(), 1000);
+    // Folders in their listed order, each in reverse file-name order.
+    assert_eq!(requests[0].0, "area-01/request-0050.toml");
+    assert_eq!(requests[999].0, "area-20/request-0951.toml");
+    // Generating again replaces the collection; another folder is refused.
+    xtask::fixtures::collection(&dir.join("c"), 10).unwrap();
+    assert_eq!(open(&dir.join("c")).requests().len(), 10);
+    fs::create_dir_all(dir.join("other")).unwrap();
+    fs::write(dir.join("other/keep.txt"), "mine").unwrap();
+    assert!(xtask::fixtures::collection(&dir.join("other"), 10).is_err());
+    assert!(dir.join("other/keep.txt").is_file());
+}
