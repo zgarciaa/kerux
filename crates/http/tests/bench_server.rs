@@ -128,7 +128,7 @@ fn headers_and_body_reach_the_server() {
     let engine = HttpEngine::start(Flavor::default()).unwrap();
     let mut request = PreparedRequest::new("POST", format!("http://{addr}/echo?a=1"));
     request.headers.push(("x-kerux".into(), "yes".into()));
-    request.body = b"hello".to_vec();
+    request.body = b"hello".to_vec().into();
     let response = block_on(engine.send(request)).unwrap();
     let echo = String::from_utf8(response.body).unwrap();
     assert!(echo.contains(r#""method":"POST""#), "{echo}");
