@@ -1,90 +1,24 @@
 //! Variables of `examples/basic` (Phase 1, milestone 4): every request
 //! resolves in each environment with its secrets, and folder variables,
 //! nested variables and escapes read as the spec says.
-//!
-//! The reader lands in milestone 5; until then the tree is built here.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
-use kerux_core::model::{
-    Collection, CollectionFile, Environment, Folder, FolderFile, Item, RequestEntry, SecretRef,
-    Sensitive, Variables,
-};
+use kerux_core::Storage;
+use kerux_core::model::{Collection, Item, SecretRef, Sensitive, Variables};
 use kerux_core::vars::{
     NoSecrets, OnUnresolved, ResolveError, ResolvedAuth, ResolvedBody, ResolvedRequest, Resolver,
     Scope, SecretError, SecretKey, SecretStore, resolve_request,
 };
-use serde::de::DeserializeOwned;
+use kerux_storage::FolderStorage;
 
 fn basic() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/basic")
 }
 
-fn parse<T: DeserializeOwned>(path: &Path) -> T {
-    let text = fs::read_to_string(path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
-    toml::from_str(&text).unwrap_or_else(|err| panic!("{}: {err}", path.display()))
-}
-
-/// The entries of `dir`, by name (display order does not matter here).
-fn items(dir: &Path, top: bool) -> Vec<Item> {
-    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
-    paths.sort();
-    let mut out = Vec::new();
-    for path in paths {
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if path.is_dir() {
-            if top && name == "environments" {
-                continue;
-            }
-            let file = path.join("folder.toml");
-            if !file.is_file()
-                && !path
-                    .read_dir()
-                    .unwrap()
-                    .any(|e| e.unwrap().path().extension().is_some_and(|x| x == "toml"))
-            {
-                continue; // files/: no requests
-            }
-            out.push(Item::Folder(Folder {
-                dir_name: name,
-                file: if file.is_file() {
-                    parse(&file)
-                } else {
-                    FolderFile::default()
-                },
-                items: items(&path, false),
-            }));
-        } else if name.ends_with(".toml") && name != "folder.toml" && name != "collection.toml" {
-            out.push(Item::Request(RequestEntry {
-                request: parse(&path),
-                file_name: name,
-            }));
-        }
-    }
-    out
-}
-
 fn load() -> Collection {
-    let dir = basic();
-    let file: CollectionFile = parse(&dir.join("collection.toml"));
-    let mut environments = BTreeMap::new();
-    for entry in fs::read_dir(dir.join("environments")).unwrap() {
-        let path = entry.unwrap().path();
-        let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
-        environments.insert(stem, parse::<Environment>(&path));
-    }
-    Collection {
-        file,
-        items: items(&dir, true),
-        environments,
-        broken_environments: BTreeMap::new(),
-        warnings: Vec::new(),
-    }
+    FolderStorage.open(&basic()).unwrap()
 }
 
 /// Every secret of `examples/basic`, in every environment.
