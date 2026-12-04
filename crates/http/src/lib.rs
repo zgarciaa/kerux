@@ -5,13 +5,27 @@
 //! spawns the request on that runtime and returns at once; the returned
 //! [`RequestHandle`] can be awaited on any executor (GPUI's, in the app), and
 //! cancelling it aborts the tokio task.
+//!
+//! Each request follows its own [`SendOptions`](kerux_core::SendOptions):
+//! the timeout covers the whole exchange, and redirects are followed here
+//! rather than by reqwest, so that requests with different redirect
+//! settings share one client and its connection pool. Proxies come from
+//! `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`, then from the
+//! Windows or macOS system settings.
 
 use std::io;
 use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use kerux_core::{HttpClient, HttpError, MAX_BODY_BYTES, PreparedRequest, RequestHandle, Response};
+use kerux_core::{
+    HttpClient, HttpError, MAX_BODY_BYTES, PreparedRequest, Redirects, RequestHandle, Response,
+};
+use reqwest::header::{
+    AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, LOCATION,
+    PROXY_AUTHORIZATION, TRANSFER_ENCODING, WWW_AUTHENTICATE,
+};
+use reqwest::{Method, StatusCode, Url};
 use tokio::runtime::{Builder, Handle};
 use tokio::sync::oneshot;
 
@@ -132,35 +146,66 @@ impl Drop for HttpEngine {
 }
 
 /// The reqwest client: rustls with ring, certificates checked against the
-/// OS store.
+/// OS store, the proxy settings of the environment and the system, and no
+/// redirects (`execute` follows them).
 fn build_client() -> Result<reqwest::Client, String> {
     // reqwest's `rustls-no-provider` uses the process-wide provider. An
     // error means one is installed already, which is as good.
     let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|err| format!("cannot build the HTTP client: {}", chain(&err)))
 }
 
+/// Sends `request` within its timeout.
 async fn execute(
     client: &reqwest::Client,
     request: PreparedRequest,
     body_cap: usize,
 ) -> Result<Response, HttpError> {
-    let method = reqwest::Method::from_bytes(request.method.as_bytes())
-        .map_err(|_| HttpError::InvalidRequest(format!("bad method `{}`", request.method)))?;
-    let url = reqwest::Url::parse(&request.url)
-        .map_err(|err| HttpError::InvalidRequest(format!("bad URL `{}`: {err}", request.url)))?;
-    let mut builder = client.request(method, url);
-    for (name, value) in &request.headers {
-        builder = builder.header(name, value);
+    match request.options.timeout {
+        Some(limit) => tokio::time::timeout(limit, exchange(client, request, body_cap))
+            .await
+            .unwrap_or(Err(HttpError::Timeout(limit))),
+        None => exchange(client, request, body_cap).await,
     }
-    if !request.body.is_empty() {
-        builder = builder.body(request.body);
-    }
+}
+
+/// Sends `request`, follows its redirects, and reads the last response.
+async fn exchange(
+    client: &reqwest::Client,
+    request: PreparedRequest,
+    body_cap: usize,
+) -> Result<Response, HttpError> {
+    let redirects = request.options.redirects;
+    let mut current = build(client, request)?;
 
     let started = Instant::now();
-    let mut response = builder.send().await.map_err(error)?;
+    let mut followed = 0;
+    let mut response = loop {
+        // A byte body clones cheaply (shared bytes); 307 and 308 send it
+        // again.
+        let next = match redirects {
+            Redirects::Follow { .. } => current.try_clone(),
+            Redirects::Manual => None,
+        };
+        let from = current.url().clone();
+        let response = client.execute(current).await.map_err(error)?;
+        let (Redirects::Follow { max }, Some(mut next)) = (redirects, next) else {
+            break response;
+        };
+        let Some(location) = redirect_target(&response, &from) else {
+            break response;
+        };
+        if followed == max {
+            return Err(HttpError::TooManyRedirects { max });
+        }
+        followed += 1;
+        redirect(&mut next, response.status(), &from, location);
+        current = next;
+    };
+
     let status = response.status().as_u16();
     let headers = response
         .headers()
@@ -196,6 +241,73 @@ async fn execute(
         truncated,
         elapsed: started.elapsed(),
     })
+}
+
+/// The request as reqwest takes it: headers appended in order (repeated
+/// names are sent as separate headers).
+fn build(
+    client: &reqwest::Client,
+    request: PreparedRequest,
+) -> Result<reqwest::Request, HttpError> {
+    let method = Method::from_bytes(request.method.as_bytes())
+        .map_err(|_| HttpError::InvalidRequest(format!("bad method `{}`", request.method)))?;
+    let url = Url::parse(&request.url)
+        .map_err(|err| HttpError::InvalidRequest(format!("bad URL `{}`: {err}", request.url)))?;
+    let mut builder = client.request(method, url);
+    for (name, value) in &request.headers {
+        builder = builder.header(name, value);
+    }
+    if !request.body.is_empty() {
+        builder = builder.body(request.body);
+    }
+    builder.build().map_err(error)
+}
+
+/// Where a redirect response points: a `301`, `302`, `303`, `307` or `308`
+/// with a `Location` that resolves, against the URL it came from, to an
+/// `http` or `https` URL. Anything else is not followed: it is the
+/// response.
+fn redirect_target(response: &reqwest::Response, from: &Url) -> Option<Url> {
+    if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+        return None;
+    }
+    let location = response.headers().get(LOCATION)?.to_str().ok()?;
+    let target = from.join(location).ok()?;
+    matches!(target.scheme(), "http" | "https").then_some(target)
+}
+
+/// Turns `next` (a copy of the request that got `status`) into the request
+/// to `to`, as browsers do (Fetch standard): a `303`, or a `301` or `302`
+/// to a `POST`, becomes a `GET` without its body (`HEAD` stays `HEAD`);
+/// `307` and `308` keep the method and the body. Credentials and cookies
+/// are not sent to another origin.
+fn redirect(next: &mut reqwest::Request, status: StatusCode, from: &Url, to: Url) {
+    let method = next.method();
+    let to_get = match status.as_u16() {
+        301 | 302 => method == Method::POST,
+        303 => method != Method::GET && method != Method::HEAD,
+        _ => false,
+    };
+    if to_get {
+        *next.method_mut() = Method::GET;
+        *next.body_mut() = None;
+        let headers = next.headers_mut();
+        for name in [
+            CONTENT_TYPE,
+            CONTENT_LENGTH,
+            CONTENT_ENCODING,
+            TRANSFER_ENCODING,
+        ] {
+            headers.remove(name);
+        }
+    }
+    if to.origin() != from.origin() {
+        let headers = next.headers_mut();
+        for name in [AUTHORIZATION, COOKIE, PROXY_AUTHORIZATION, WWW_AUTHENTICATE] {
+            headers.remove(name);
+        }
+    }
+    *next.url_mut() = to;
 }
 
 fn error(err: reqwest::Error) -> HttpError {
