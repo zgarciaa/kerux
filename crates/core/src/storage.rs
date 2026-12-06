@@ -73,8 +73,6 @@ pub enum FileRef<'a> {
     Collection(&'a CollectionFile),
     Folder(&'a FolderFile),
     Request(&'a Request),
-    /// No command writes environments yet (the environment editor, Phase 2
-    /// milestone 9, will); they are written the same way.
     Environment(&'a Environment),
 }
 

@@ -650,3 +650,219 @@ fn names_and_paths_are_checked() {
     );
     assert!(fake.log().is_empty());
 }
+
+mod secrets {
+    use super::*;
+    use crate::model::{Environment, EnvironmentEntry, SecretRef, Sensitive, Variable};
+    use crate::vars::{Keychain, MemoryKeychain, SecretKey};
+
+    /// `setup()` with `api_key = "plain"` in the collection file and an
+    /// environment `ci` that declares `token` as a secret mapped to `CI_TOKEN`.
+    fn with_variables() -> (Fake, Collection) {
+        let (fake, mut c) = setup();
+        c.file
+            .variables
+            .insert("api_key", Variable::Value("plain".into()));
+        let ci = Environment {
+            name: "CI".into(),
+            variables: [(
+                "token",
+                Variable::Secret(SecretRef {
+                    env: Some("CI_TOKEN".into()),
+                }),
+            )]
+            .into_iter()
+            .collect(),
+        };
+        let path = "environments/ci.toml";
+        fake.file(path, rev(path));
+        c.environments.insert(
+            "ci".into(),
+            EnvironmentEntry {
+                file: ci,
+                revision: rev(path),
+            },
+        );
+        (fake, c)
+    }
+
+    fn kept(keychain: &MemoryKeychain, c: &Collection, env: Option<&str>, name: &str) -> String {
+        let key = SecretKey {
+            collection: &c.file.id,
+            environment: env,
+            name,
+        };
+        keychain
+            .get(&key)
+            .unwrap()
+            .map(|value| value.expose().to_owned())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_plain_value_becomes_a_declaration_and_the_value_goes_to_the_keychain() {
+        let (fake, mut c) = with_variables();
+        let keychain = MemoryKeychain::default();
+        let commands = Commands::new(&fake, &fake);
+        commands
+            .set_secret(
+                &mut c,
+                None,
+                "api_key",
+                &Sensitive::new("s3cr3t"),
+                &keychain,
+            )
+            .unwrap();
+        assert_eq!(kept(&keychain, &c, None, "api_key"), "s3cr3t");
+        assert_eq!(
+            c.file.variables.get("api_key"),
+            Some(&Variable::Secret(SecretRef::default()))
+        );
+        assert_eq!(
+            fake.log(),
+            ["write collection.toml: order [\"b.toml\", \"users/\", \"a.toml\"]"]
+        );
+
+        // A declared secret: only the keychain changes.
+        commands
+            .set_secret(&mut c, None, "api_key", &Sensitive::new("n3w"), &keychain)
+            .unwrap();
+        assert_eq!(kept(&keychain, &c, None, "api_key"), "n3w");
+        assert!(fake.log().is_empty());
+    }
+
+    #[test]
+    fn an_environment_secret_keeps_its_env_mapping() {
+        let (fake, mut c) = with_variables();
+        let keychain = MemoryKeychain::default();
+        let commands = Commands::new(&fake, &fake);
+        commands
+            .set_secret(
+                &mut c,
+                Some("ci"),
+                "token",
+                &Sensitive::new("t0k3n"),
+                &keychain,
+            )
+            .unwrap();
+        assert!(fake.log().is_empty());
+        assert_eq!(kept(&keychain, &c, Some("ci"), "token"), "t0k3n");
+        assert_eq!(kept(&keychain, &c, None, "token"), "");
+
+        // A new secret is declared in the environment file.
+        let before = c.environments["ci"].revision;
+        commands
+            .set_secret(
+                &mut c,
+                Some("ci"),
+                "password",
+                &Sensitive::new("pw"),
+                &keychain,
+            )
+            .unwrap();
+        assert_eq!(fake.log(), ["write environments/ci.toml: name \"CI\""]);
+        let ci = &c.environments["ci"];
+        assert_ne!(ci.revision, before);
+        assert_eq!(
+            ci.file.variables.get("password"),
+            Some(&Variable::Secret(SecretRef::default()))
+        );
+        assert_eq!(
+            ci.file.variables.get("token"),
+            Some(&Variable::Secret(SecretRef {
+                env: Some("CI_TOKEN".into())
+            }))
+        );
+    }
+
+    #[test]
+    fn nothing_is_written_when_the_keychain_refuses() {
+        let (fake, mut c) = with_variables();
+        let keychain = MemoryKeychain {
+            fail: Some("the keychain is locked".into()),
+            ..MemoryKeychain::default()
+        };
+        let err = Commands::new(&fake, &fake)
+            .set_secret(
+                &mut c,
+                None,
+                "api_key",
+                &Sensitive::new("s3cr3t"),
+                &keychain,
+            )
+            .unwrap_err();
+        assert_eq!(err.to_string(), "keychain: the keychain is locked");
+        assert!(fake.log().is_empty());
+        assert_eq!(
+            c.file.variables.get("api_key"),
+            Some(&Variable::Value("plain".into()))
+        );
+    }
+
+    #[test]
+    fn bad_names_and_unknown_environments_are_refused() {
+        let (fake, mut c) = with_variables();
+        let keychain = MemoryKeychain::default();
+        let commands = Commands::new(&fake, &fake);
+        let value = Sensitive::new("s3cr3t");
+        assert_eq!(
+            commands.set_secret(&mut c, None, "a b", &value, &keychain),
+            Err(CommandError::InvalidName { name: "a b".into() })
+        );
+        assert_eq!(
+            commands.set_secret(&mut c, Some("prod"), "token", &value, &keychain),
+            Err(CommandError::NotFound {
+                path: "environments/prod.toml".into()
+            })
+        );
+        assert!(keychain.entries.lock().unwrap().is_empty());
+        assert!(fake.log().is_empty());
+    }
+
+    #[test]
+    fn forgetting_a_secret_keeps_its_declaration() {
+        let (fake, mut c) = with_variables();
+        let keychain = MemoryKeychain::default();
+        let commands = Commands::new(&fake, &fake);
+        commands
+            .set_secret(
+                &mut c,
+                Some("ci"),
+                "token",
+                &Sensitive::new("t0k3n"),
+                &keychain,
+            )
+            .unwrap();
+        assert!(
+            commands
+                .forget_secret(&c, Some("ci"), "token", &keychain)
+                .unwrap()
+        );
+        assert!(
+            !commands
+                .forget_secret(&c, Some("ci"), "token", &keychain)
+                .unwrap()
+        );
+        assert_eq!(kept(&keychain, &c, Some("ci"), "token"), "");
+        assert!(matches!(
+            c.environments["ci"].file.variables.get("token"),
+            Some(Variable::Secret(_))
+        ));
+        assert!(fake.log().is_empty());
+    }
+
+    #[test]
+    fn a_saved_environment_refuses_a_changed_file() {
+        let (fake, mut c) = with_variables();
+        fake.file("environments/ci.toml", rev("edited by hand"));
+        let mut file = c.environments["ci"].file.clone();
+        file.name = "Continuous".into();
+        assert_eq!(
+            Commands::new(&fake, &fake).save_environment(&mut c, "ci", file),
+            Err(CommandError::Conflict {
+                path: "environments/ci.toml".into()
+            })
+        );
+        assert_eq!(c.environments["ci"].file.name, "CI");
+    }
+}

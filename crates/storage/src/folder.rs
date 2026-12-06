@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 
 use kerux_core::model::{
     BrokenEntry, COLLECTION_FILE, Collection, CollectionFile, ENVIRONMENTS_DIR as ENVIRONMENTS,
-    EntryKind, Environment, FOLDER_FILE, FileError, Folder, FolderFile, Item, Request,
-    RequestEntry, Revision, SPEC_VERSION, Warning,
+    EntryKind, Environment, EnvironmentEntry, FOLDER_FILE, FileError, Folder, FolderFile, Item,
+    Request, RequestEntry, Revision, SPEC_VERSION, Warning,
 };
 use kerux_core::storage::{
     Expect, FileRef, OpenError, Storage, WriteError, arrange, request_warnings,
@@ -287,7 +287,10 @@ impl Loader {
     fn environments(
         &mut self,
         dir: &Path,
-    ) -> (BTreeMap<String, Environment>, BTreeMap<String, FileError>) {
+    ) -> (
+        BTreeMap<String, EnvironmentEntry>,
+        BTreeMap<String, FileError>,
+    ) {
         let mut loaded = BTreeMap::new();
         let mut broken = BTreeMap::new();
         let Ok(entries) = fs::read_dir(dir) else {
@@ -310,10 +313,11 @@ impl Loader {
                 continue;
             }
             match read_toml::<Environment>(&entry.path(), &path) {
-                Ok((Some(environment), _)) => {
-                    loaded.insert(stem.to_owned(), environment);
+                // A file that was read always has a revision.
+                Ok((Some(file), Some(revision))) => {
+                    loaded.insert(stem.to_owned(), EnvironmentEntry { file, revision });
                 }
-                Ok((None, _)) => {}
+                Ok(_) => {}
                 Err((err, _)) => {
                     broken.insert(stem.to_owned(), err);
                 }
