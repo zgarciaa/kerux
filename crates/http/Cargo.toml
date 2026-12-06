@@ -15,6 +15,7 @@ http-body.workspace = true
 bytes.workspace = true
 # `fs`: body files are read on tokio's blocking pool while they are sent.
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "fs"] }
+tracing.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

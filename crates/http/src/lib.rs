@@ -16,6 +16,12 @@
 //! Bodies arrive encoded by `core` as bytes and files; the files are
 //! checked before the request goes out and streamed while it is sent
 //! (`body`), so a large upload is never held in memory.
+//!
+//! Each request and its outcome is a `tracing` `debug` event. They, and
+//! the errors, show the request's URL and headers as
+//! [`PreparedRequest::shown_url`] and [`PreparedRequest::shown_headers`]
+//! give them: secrets as `***`. Headers that hold a secret are marked
+//! sensitive and are not sent to another origin on a redirect.
 
 mod body;
 
@@ -28,8 +34,8 @@ use kerux_core::{
     HttpClient, HttpError, MAX_BODY_BYTES, PreparedRequest, Redirects, RequestHandle, Response,
 };
 use reqwest::header::{
-    AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HeaderValue, LOCATION,
-    PROXY_AUTHORIZATION, TRANSFER_ENCODING, WWW_AUTHENTICATE,
+    AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HeaderName, HeaderValue,
+    LOCATION, PROXY_AUTHORIZATION, TRANSFER_ENCODING, WWW_AUTHENTICATE,
 };
 use reqwest::{Method, StatusCode, Url};
 use tokio::runtime::{Builder, Handle};
@@ -178,12 +184,29 @@ async fn execute(
     body_cap: usize,
     deadline: Option<(tokio::time::Instant, std::time::Duration)>,
 ) -> Result<Response, HttpError> {
-    match deadline {
+    tracing::debug!(
+        method = %request.method,
+        url = %request.shown_url(),
+        headers = ?request.shown_headers().collect::<Vec<_>>(),
+        "sending request"
+    );
+    let result = match deadline {
         Some((at, limit)) => tokio::time::timeout_at(at, exchange(client, request, body_cap))
             .await
             .unwrap_or(Err(HttpError::Timeout(limit))),
         None => exchange(client, request, body_cap).await,
+    };
+    match &result {
+        Ok(response) => tracing::debug!(
+            status = response.status,
+            elapsed = ?response.elapsed,
+            body_bytes = response.body.len(),
+            truncated = response.truncated,
+            "response"
+        ),
+        Err(error) => tracing::debug!(%error, "request failed"),
     }
+    result
 }
 
 /// Sends `request`, follows its redirects, and reads the last response.
@@ -193,6 +216,13 @@ async fn exchange(
     body_cap: usize,
 ) -> Result<Response, HttpError> {
     let redirects = request.options.redirects;
+    // Not sent to another origin on a redirect, like `Authorization`.
+    let secret_headers: Vec<HeaderName> = request
+        .redaction
+        .headers
+        .iter()
+        .filter_map(|(i, _)| HeaderName::from_bytes(request.headers.get(*i)?.0.as_bytes()).ok())
+        .collect();
     // Files are checked before anything is sent: a missing one fails here.
     let mut body = body::Plan::check(std::mem::take(&mut request.body)).await?;
     // Without its body, so each hop can clone it; the body is opened anew
@@ -226,7 +256,18 @@ async fn exchange(
             return Err(HttpError::TooManyRedirects { max });
         }
         followed += 1;
-        if !redirect(&mut current, response.status(), &from, location) {
+        tracing::debug!(
+            status = response.status().as_u16(),
+            followed,
+            "following a redirect"
+        );
+        if !redirect(
+            &mut current,
+            response.status(),
+            &from,
+            location,
+            &secret_headers,
+        ) {
             body = None;
         }
     };
@@ -269,17 +310,25 @@ async fn exchange(
 }
 
 /// The request as reqwest takes it, without its body (`exchange` adds it):
-/// headers appended in order (repeated names are sent as separate headers).
+/// headers appended in order (repeated names are sent as separate headers),
+/// those that hold a secret marked sensitive. Errors show the URL with its
+/// secrets hidden and never a header's value.
 fn build(
     client: &reqwest::Client,
     request: PreparedRequest,
 ) -> Result<reqwest::Request, HttpError> {
     let method = Method::from_bytes(request.method.as_bytes())
         .map_err(|_| HttpError::InvalidRequest(format!("bad method `{}`", request.method)))?;
-    let url = Url::parse(&request.url)
-        .map_err(|err| HttpError::InvalidRequest(format!("bad URL `{}`: {err}", request.url)))?;
+    let url = Url::parse(&request.url).map_err(|err| {
+        HttpError::InvalidRequest(format!("bad URL `{}`: {err}", request.shown_url()))
+    })?;
     let mut builder = client.request(method, url);
-    for (name, value) in &request.headers {
+    for (i, (name, value)) in request.headers.iter().enumerate() {
+        let name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| HttpError::InvalidRequest(format!("bad header name `{name}`")))?;
+        let mut value = HeaderValue::from_bytes(value.as_bytes())
+            .map_err(|_| HttpError::InvalidRequest(format!("bad value for header `{name}`")))?;
+        value.set_sensitive(request.is_secret_header(i));
         builder = builder.header(name, value);
     }
     builder.build().map_err(error)
@@ -301,10 +350,16 @@ fn redirect_target(response: &reqwest::Response, from: &Url) -> Option<Url> {
 /// Turns `next` (the request that got `status`, without its body) into the
 /// request to `to`, as browsers do (Fetch standard): a `303`, or a `301` or
 /// `302` to a `POST`, becomes a `GET` without its body (`HEAD` stays
-/// `HEAD`); `307` and `308` keep the method and the body. Credentials and
-/// cookies are not sent to another origin. Returns whether the body is
-/// still sent.
-fn redirect(next: &mut reqwest::Request, status: StatusCode, from: &Url, to: Url) -> bool {
+/// `HEAD`); `307` and `308` keep the method and the body. Credentials,
+/// cookies and `secret_headers` (an API key's, say) are not sent to another
+/// origin. Returns whether the body is still sent.
+fn redirect(
+    next: &mut reqwest::Request,
+    status: StatusCode,
+    from: &Url,
+    to: Url,
+    secret_headers: &[HeaderName],
+) -> bool {
     let method = next.method();
     let to_get = match status.as_u16() {
         301 | 302 => method == Method::POST,
@@ -328,12 +383,18 @@ fn redirect(next: &mut reqwest::Request, status: StatusCode, from: &Url, to: Url
         for name in [AUTHORIZATION, COOKIE, PROXY_AUTHORIZATION, WWW_AUTHENTICATE] {
             headers.remove(name);
         }
+        for name in secret_headers {
+            headers.remove(name);
+        }
     }
     *next.url_mut() = to;
     !to_get
 }
 
+/// reqwest's error without its URL, which may hold a secret (an API key in
+/// the query): the caller knows which request failed.
 fn error(err: reqwest::Error) -> HttpError {
+    let err = err.without_url();
     if err.is_builder() {
         HttpError::InvalidRequest(chain(&err))
     } else {
