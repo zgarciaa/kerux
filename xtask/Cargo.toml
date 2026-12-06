@@ -9,8 +9,8 @@ publish.workspace = true
 
 [dependencies]
 serde_json.workspace = true
-# `io-util`: the proxy's CONNECT tunnels.
-tokio = { workspace = true, features = ["io-util"] }
+# `io-util`: the proxy's CONNECT tunnels; `time`: `/respond`'s delays.
+tokio = { workspace = true, features = ["io-util", "time"] }
 hyper.workspace = true
 hyper-util.workspace = true
 http-body-util.workspace = true
