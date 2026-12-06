@@ -67,9 +67,15 @@ cookies, sizes (headers, wire, decoded) and timings (first byte, total);
 brotli-decompressor), the 100 MiB cap on decoded bytes; `HttpError` is
 `{ url (shown), kind }` with DNS, connect, TLS and decode kinds;
 `kerux_core::cookie` parses `Set-Cookie` and keeps a per-collection
-`CookieJar` (`SendOptions::cookies`); `bench-server` has `/respond`. Next:
-Phase 1 milestone 11 (secrets in the keychain); Phase 2 after Phase 1's
-exit.
+`CookieJar` (`SendOptions::cookies`); `bench-server` has `/respond`.
+Milestone 11 (secrets) done 2026-12-06: `vars::Keychain` and
+`SecretChain` (keychain → `env` / `KERUX_SECRET_<NAME>` → error; a failing
+keychain falls through, an empty variable is unset),
+`Commands::set_secret` / `forget_secret` / `save_environment`,
+`EnvironmentEntry` with a revision; `kerux_storage::OsKeychain` over
+`keyring-core` (entries: service `kerux`, user `<id>/<env>/<name>`), mock
+store in tests. Next: Phase 1 milestone 12 (history in SQLite); Phase 2
+after Phase 1's exit.
 
 ## Hard rules
 
