@@ -7,6 +7,7 @@
 //! collection live here too, so the GUI and the CLI share them.
 
 pub mod commands;
+pub mod cookie;
 pub mod http;
 pub mod model;
 pub mod prepare;
@@ -16,6 +17,7 @@ pub mod vars;
 pub mod view;
 
 pub use commands::{CommandError, Commands};
+pub use cookie::{Cookie, CookieJar, CookieUrl};
 pub use http::{
     BodyChunk, Canceller, DEFAULT_MAX_REDIRECTS, DEFAULT_TIMEOUT, HttpClient, HttpError,
     MAX_BODY_BYTES, PreparedRequest, Redaction, Redirects, RequestBody, RequestHandle, Response,
