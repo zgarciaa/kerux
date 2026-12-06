@@ -51,6 +51,13 @@ windows-native-keyring-store = "1.1"
 apple-native-keyring-store = { version = "1", default-features = false, features = ["keychain"] }
 zbus-secret-service-keyring-store = { version = "1", default-features = false, features = ["rt-async-io-crypto-rust"] }
 
+# The history (kerux-storage). `bundled` compiles SQLite from source, so no
+# platform needs it installed; no statement cache. `directories` finds the
+# user's data folder; its dirs-sys is already in the tree through GPUI.
+# Approved 2026-12-06.
+rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
+directories = "6"
+
 # HTTP client (kerux-http). rustls only, no OpenSSL; the crypto provider is
 # ring, already in the tree through GPUI, instead of reqwest's default
 # aws-lc-rs. Certificates are checked against the OS store

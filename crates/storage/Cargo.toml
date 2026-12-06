@@ -13,6 +13,8 @@ serde.workspace = true
 toml.workspace = true
 toml_edit.workspace = true
 keyring-core.workspace = true
+rusqlite.workspace = true
+directories.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store.workspace = true
