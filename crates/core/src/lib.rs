@@ -20,8 +20,8 @@ pub use commands::{CommandError, Commands};
 pub use cookie::{Cookie, CookieJar, CookieUrl};
 pub use http::{
     BodyChunk, Canceller, DEFAULT_MAX_REDIRECTS, DEFAULT_TIMEOUT, HttpClient, HttpError,
-    MAX_BODY_BYTES, PreparedRequest, Redaction, Redirects, RequestBody, RequestHandle, Response,
-    SendOptions,
+    HttpErrorKind, MAX_BODY_BYTES, PreparedRequest, Redaction, Redirects, RequestBody,
+    RequestHandle, Response, ResponseSize, SendOptions, Timings,
 };
 pub use prepare::{prepare, prepare_request};
 pub use storage::{Expect, FileRef, OpenError, Storage, Trash, WriteError};

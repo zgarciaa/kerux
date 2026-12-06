@@ -19,7 +19,9 @@ use kerux_core::model::{
     Request, RequestEntry, Revision, SPEC_VERSION, Variable, Variables,
 };
 use kerux_core::vars::{NoSecrets, OnUnresolved, Scope};
-use kerux_core::{HttpClient, HttpError, PreparedRequest, SendOptions, prepare_request};
+use kerux_core::{
+    HttpClient, HttpError, HttpErrorKind, PreparedRequest, SendOptions, prepare_request,
+};
 use kerux_http::{Flavor, HttpEngine};
 use serde_json::Value;
 use xtask::server;
@@ -458,8 +460,8 @@ fn a_missing_file_is_an_error_naming_it() {
         .expect("a missing file fails the request");
     let path = root.join("files/missing.bin");
     assert_eq!(
-        err,
-        HttpError::BodyFile {
+        err.kind,
+        HttpErrorKind::BodyFile {
             path: path.clone(),
             reason: "the file does not exist".into(),
         }
@@ -467,7 +469,7 @@ fn a_missing_file_is_an_error_naming_it() {
     assert_eq!(
         err.to_string(),
         format!(
-            "cannot read body file `{}`: the file does not exist",
+            "http://{addr}/echo: cannot read body file `{}`: the file does not exist",
             path.display()
         )
     );
@@ -482,7 +484,7 @@ fn a_missing_file_is_an_error_naming_it() {
     )
     .err();
     assert!(
-        matches!(&err, Some(HttpError::BodyFile { path, .. }) if path == &root.join("files/gone.csv")),
+        matches!(&err, Some(HttpError { kind: HttpErrorKind::BodyFile { path, .. }, .. }) if path == &root.join("files/gone.csv")),
         "{err:?}"
     );
     let body = Body::File {
@@ -491,8 +493,8 @@ fn a_missing_file_is_an_error_naming_it() {
     };
     let err = send(&engine, prepare(request("PUT", "/echo", body), &root, addr)).err();
     assert_eq!(
-        err,
-        Some(HttpError::BodyFile {
+        err.map(|err| err.kind),
+        Some(HttpErrorKind::BodyFile {
             path: root.join("files"),
             reason: "it is not a file".into(),
         })

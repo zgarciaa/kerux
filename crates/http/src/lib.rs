@@ -17,25 +17,38 @@
 //! checked before the request goes out and streamed while it is sent
 //! (`body`), so a large upload is never held in memory.
 //!
+//! Responses are read into [`Response`]: bodies decoded from their
+//! `Content-Encoding` while they arrive (`decode`), so the wire size is
+//! kept and the body cap applies to the decoded bytes; cookies parsed, and
+//! kept in the request's [`CookieJar`](kerux_core::CookieJar) when it has one; sizes and the
+//! time to the headers and to the last byte. Errors are typed (DNS,
+//! connect, TLS, timeout, ...): host names are resolved here (`dns`) so
+//! that a failed lookup is told apart from a refused connection.
+//!
 //! Each request and its outcome is a `tracing` `debug` event. They, and
 //! the errors, show the request's URL and headers as
 //! [`PreparedRequest::shown_url`] and [`PreparedRequest::shown_headers`]
-//! give them: secrets as `***`. Headers that hold a secret are marked
-//! sensitive and are not sent to another origin on a redirect.
+//! give them: secrets as `***`. Headers that hold a secret, and the
+//! cookies the jar adds, are marked sensitive; those headers are not sent
+//! to another origin on a redirect.
 
 mod body;
+mod decode;
+mod dns;
 
 use std::io;
 use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use kerux_core::{
-    HttpClient, HttpError, MAX_BODY_BYTES, PreparedRequest, Redirects, RequestHandle, Response,
+    Cookie, CookieUrl, HttpClient, HttpError, HttpErrorKind, MAX_BODY_BYTES, PreparedRequest,
+    Redirects, RequestHandle, Response, ResponseSize, Timings,
 };
 use reqwest::header::{
-    AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HeaderName, HeaderValue,
-    LOCATION, PROXY_AUTHORIZATION, TRANSFER_ENCODING, WWW_AUTHENTICATE,
+    ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, COOKIE,
+    HeaderMap, HeaderName, HeaderValue, LOCATION, PROXY_AUTHORIZATION, SET_COOKIE,
+    TRANSFER_ENCODING, WWW_AUTHENTICATE,
 };
 use reqwest::{Method, StatusCode, Url};
 use tokio::runtime::{Builder, Handle};
@@ -122,6 +135,7 @@ impl HttpClient for HttpEngine {
     fn send(&self, request: PreparedRequest) -> RequestHandle {
         let client = self.client.clone();
         let body_cap = self.body_cap;
+        let shown = request.shown_url().to_owned();
         // The timeout runs from now: building the client on the first
         // request counts against it.
         let deadline = request
@@ -131,21 +145,26 @@ impl HttpClient for HttpEngine {
         let task = self.runtime.spawn(async move {
             let client = match client.get_or_init(build_client) {
                 Ok(client) => client.clone(),
-                Err(why) => return Err(HttpError::Engine(why.clone())),
+                Err(why) => {
+                    return Err(HttpError::new(&request, HttpErrorKind::Engine(why.clone())));
+                }
             };
             execute(&client, request, body_cap, deadline).await
         });
         let abort = task.abort_handle();
+        let url = shown.clone();
         RequestHandle::new(
+            shown,
             async move {
-                match task.await {
-                    Ok(result) => result,
-                    Err(err) if err.is_cancelled() => Err(HttpError::Cancelled),
+                let kind = match task.await {
+                    Ok(result) => return result,
+                    Err(err) if err.is_cancelled() => HttpErrorKind::Cancelled,
                     Err(err) if err.is_panic() => {
-                        Err(HttpError::Engine("the request task panicked".into()))
+                        HttpErrorKind::Engine("the request task panicked".into())
                     }
-                    Err(err) => Err(HttpError::Engine(err.to_string())),
-                }
+                    Err(err) => HttpErrorKind::Engine(err.to_string()),
+                };
+                Err(HttpError { url, kind })
             },
             move || abort.abort(),
         )
@@ -164,20 +183,22 @@ impl Drop for HttpEngine {
 }
 
 /// The reqwest client: rustls with ring, certificates checked against the
-/// OS store, the proxy settings of the environment and the system, and no
-/// redirects (`execute` follows them).
+/// OS store, the proxy settings of the environment and the system, the
+/// system resolver behind typed errors, no redirects (`execute` follows
+/// them) and no decompression (`exchange` decodes).
 fn build_client() -> Result<reqwest::Client, String> {
     // reqwest's `rustls-no-provider` uses the process-wide provider. An
     // error means one is installed already, which is as good.
     let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(Arc::new(dns::SystemResolver))
         .build()
         .map_err(|err| format!("cannot build the HTTP client: {}", chain(&err)))
 }
 
-/// Sends `request`, failing with [`HttpError::Timeout`] at `deadline` (its
-/// timeout, counted from `send`).
+/// Sends `request`, failing with [`HttpErrorKind::Timeout`] at `deadline`
+/// (its timeout, counted from `send`).
 async fn execute(
     client: &reqwest::Client,
     request: PreparedRequest,
@@ -190,17 +211,21 @@ async fn execute(
         headers = ?request.shown_headers().collect::<Vec<_>>(),
         "sending request"
     );
+    let url = request.shown_url().to_owned();
     let result = match deadline {
         Some((at, limit)) => tokio::time::timeout_at(at, exchange(client, request, body_cap))
             .await
-            .unwrap_or(Err(HttpError::Timeout(limit))),
+            .unwrap_or(Err(HttpErrorKind::Timeout(limit))),
         None => exchange(client, request, body_cap).await,
     };
+    let result = result.map_err(|kind| HttpError { url, kind });
     match &result {
         Ok(response) => tracing::debug!(
             status = response.status,
-            elapsed = ?response.elapsed,
-            body_bytes = response.body.len(),
+            first_byte = ?response.timings.first_byte,
+            total = ?response.timings.total,
+            wire_bytes = response.size.wire,
+            body_bytes = response.size.decoded,
             truncated = response.truncated,
             "response"
         ),
@@ -214,8 +239,16 @@ async fn exchange(
     client: &reqwest::Client,
     mut request: PreparedRequest,
     body_cap: usize,
-) -> Result<Response, HttpError> {
+) -> Result<Response, HttpErrorKind> {
     let redirects = request.options.redirects;
+    // A `Cookie` header written by hand is sent as it is, and the jar adds
+    // none, as an `Authorization` header by hand wins over an auth (Q29).
+    let jar = request.options.cookies.take().filter(|_| {
+        !request
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("cookie"))
+    });
     // Not sent to another origin on a redirect, like `Authorization`.
     let secret_headers: Vec<HeaderName> = request
         .redaction
@@ -244,8 +277,22 @@ async fn exchange(
                 .or_insert_with(|| HeaderValue::from(body.len()));
             *sending.body_mut() = Some(body.open().await?);
         }
+        if let Some(jar) = &jar
+            && let Some(cookies) = jar.header(cookie_url(sending.url()), SystemTime::now())
+            && let Ok(mut value) = HeaderValue::from_str(&cookies)
+        {
+            value.set_sensitive(true);
+            sending.headers_mut().insert(COOKIE, value);
+        }
         let from = current.url().clone();
         let response = client.execute(sending).await.map_err(error)?;
+        if let Some(jar) = &jar {
+            jar.store(
+                cookie_url(&from),
+                set_cookies(response.headers()),
+                SystemTime::now(),
+            );
+        }
         let Redirects::Follow { max } = redirects else {
             break response;
         };
@@ -253,7 +300,7 @@ async fn exchange(
             break response;
         };
         if followed == max {
-            return Err(HttpError::TooManyRedirects { max });
+            return Err(HttpErrorKind::TooManyRedirects { max });
         }
         followed += 1;
         tracing::debug!(
@@ -271,8 +318,11 @@ async fn exchange(
             body = None;
         }
     };
+    let first_byte = started.elapsed();
+    let received = SystemTime::now();
 
-    let status = response.status().as_u16();
+    let status = response.status();
+    let reason = status.canonical_reason().unwrap_or_default().to_owned();
     let headers = response
         .headers()
         .iter()
@@ -283,53 +333,140 @@ async fn exchange(
             )
         })
         .collect();
-    // Read chunk by chunk into one buffer sized from Content-Length: the
-    // body exists once, and reading stops at the cap. Stopping early drops
-    // the connection instead of returning it to the pool.
-    let expected = response.content_length().map_or(0, |len| {
-        usize::try_from(len).unwrap_or(usize::MAX).min(body_cap)
-    });
-    let mut body = Vec::with_capacity(expected);
-    let mut truncated = false;
-    while let Some(chunk) = response.chunk().await.map_err(error)? {
-        let room = body_cap - body.len();
-        if chunk.len() > room {
-            body.extend_from_slice(&chunk[..room]);
-            truncated = true;
-            break;
+    let cookies = set_cookies(response.headers())
+        .filter_map(|header| Cookie::parse(header, received))
+        .collect();
+    let header_bytes = header_size(&response, &reason);
+
+    // Read chunk by chunk and decoded as it comes into one buffer: the body
+    // exists once, and reading stops at the cap. Stopping early drops the
+    // connection instead of returning it to the pool.
+    let (codings, encoding) = match decode::encoding(response.headers()) {
+        decode::Encoding::Decoded(codings) => (codings, None),
+        decode::Encoding::Unsupported(names) => (Vec::new(), Some(names)),
+    };
+    let expected = match (codings.is_empty(), response.content_length()) {
+        (true, Some(len)) => usize::try_from(len).unwrap_or(usize::MAX),
+        _ => 0,
+    };
+    let mut sink = decode::Capped::new(body_cap, expected);
+    let mut wire = 0u64;
+    {
+        let mut decoder = decode::Decoder::new(&codings, &mut sink);
+        let mut full = false;
+        while let Some(chunk) = response.chunk().await.map_err(error)? {
+            wire += chunk.len() as u64;
+            match decoder.write(&chunk) {
+                Ok(()) => {}
+                Err(decode::Stop::Full) => {
+                    full = true;
+                    break;
+                }
+                Err(decode::Stop::Corrupt { coding, reason }) => {
+                    return Err(corrupt(coding, reason));
+                }
+            }
         }
-        body.extend_from_slice(&chunk);
+        if !full {
+            match decoder.finish() {
+                Ok(()) | Err(decode::Stop::Full) => {}
+                Err(decode::Stop::Corrupt { coding, reason }) => {
+                    return Err(corrupt(coding, reason));
+                }
+            }
+        }
     }
+    let decode::Capped {
+        body, truncated, ..
+    } = sink;
     Ok(Response {
-        status,
+        status: status.as_u16(),
+        reason,
         headers,
+        cookies,
+        size: ResponseSize {
+            headers: header_bytes,
+            wire,
+            decoded: body.len() as u64,
+        },
         body,
+        encoding,
         truncated,
-        elapsed: started.elapsed(),
+        timings: Timings {
+            first_byte,
+            total: started.elapsed(),
+        },
     })
+}
+
+fn corrupt(coding: &str, reason: String) -> HttpErrorKind {
+    HttpErrorKind::Decode {
+        encoding: coding.to_owned(),
+        reason,
+    }
+}
+
+/// The values of `headers`' `Set-Cookie`, in order; one that is not UTF-8
+/// is skipped.
+fn set_cookies(headers: &HeaderMap) -> impl Iterator<Item = &str> {
+    headers
+        .get_all(SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+}
+
+/// What cookies need of `url`.
+fn cookie_url(url: &Url) -> CookieUrl<'_> {
+    CookieUrl {
+        secure: url.scheme() == "https",
+        host: url.host_str().unwrap_or_default(),
+        path: url.path(),
+    }
+}
+
+/// The status line and headers as HTTP/1.1 sends them: `HTTP/1.1 200 OK`,
+/// each `name: value`, every line with its CRLF, and the blank line.
+fn header_size(response: &reqwest::Response, reason: &str) -> u64 {
+    let version = format!("{:?}", response.version());
+    // `HTTP/1.1 200 OK\r\n`: the code is always three digits.
+    let status_line = version.len() + 1 + 3 + 1 + reason.len() + 2;
+    let headers: usize = response
+        .headers()
+        .iter()
+        .map(|(name, value)| name.as_str().len() + 2 + value.len() + 2)
+        .sum();
+    (status_line + headers + 2) as u64
 }
 
 /// The request as reqwest takes it, without its body (`exchange` adds it):
 /// headers appended in order (repeated names are sent as separate headers),
-/// those that hold a secret marked sensitive. Errors show the URL with its
-/// secrets hidden and never a header's value.
+/// those that hold a secret marked sensitive, and `Accept-Encoding: gzip,
+/// deflate, br` unless the request sets one. Errors never show a header's
+/// value.
 fn build(
     client: &reqwest::Client,
     request: PreparedRequest,
-) -> Result<reqwest::Request, HttpError> {
+) -> Result<reqwest::Request, HttpErrorKind> {
     let method = Method::from_bytes(request.method.as_bytes())
-        .map_err(|_| HttpError::InvalidRequest(format!("bad method `{}`", request.method)))?;
-    let url = Url::parse(&request.url).map_err(|err| {
-        HttpError::InvalidRequest(format!("bad URL `{}`: {err}", request.shown_url()))
-    })?;
+        .map_err(|_| HttpErrorKind::InvalidRequest(format!("bad method `{}`", request.method)))?;
+    let url = Url::parse(&request.url)
+        .map_err(|err| HttpErrorKind::InvalidRequest(format!("bad URL: {err}")))?;
     let mut builder = client.request(method, url);
+    let mut accept_encoding = false;
     for (i, (name, value)) in request.headers.iter().enumerate() {
         let name = HeaderName::from_bytes(name.as_bytes())
-            .map_err(|_| HttpError::InvalidRequest(format!("bad header name `{name}`")))?;
+            .map_err(|_| HttpErrorKind::InvalidRequest(format!("bad header name `{name}`")))?;
         let mut value = HeaderValue::from_bytes(value.as_bytes())
-            .map_err(|_| HttpError::InvalidRequest(format!("bad value for header `{name}`")))?;
+            .map_err(|_| HttpErrorKind::InvalidRequest(format!("bad value for header `{name}`")))?;
         value.set_sensitive(request.is_secret_header(i));
+        accept_encoding |= name == ACCEPT_ENCODING;
         builder = builder.header(name, value);
+    }
+    if !accept_encoding {
+        builder = builder.header(
+            ACCEPT_ENCODING,
+            HeaderValue::from_static(decode::ACCEPT_ENCODING),
+        );
     }
     builder.build().map_err(error)
 }
@@ -391,15 +528,49 @@ fn redirect(
     !to_get
 }
 
-/// reqwest's error without its URL, which may hold a secret (an API key in
-/// the query): the caller knows which request failed.
-fn error(err: reqwest::Error) -> HttpError {
+/// What a reqwest error was, without its URL, which may hold a secret (an
+/// API key in the query): [`HttpError`] carries the shown one. A failed
+/// lookup comes from `dns`, a TLS failure from rustls; any other failure
+/// to reach the host is a connect error, and one after it a network error.
+fn error(err: reqwest::Error) -> HttpErrorKind {
     let err = err.without_url();
     if err.is_builder() {
-        HttpError::InvalidRequest(chain(&err))
-    } else {
-        HttpError::Network(chain(&err))
+        return HttpErrorKind::InvalidRequest(chain(&err));
     }
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&err);
+    let mut deepest = None;
+    while let Some(inner) = source {
+        if let Some(failed) = inner.downcast_ref::<dns::LookupFailed>() {
+            return HttpErrorKind::Dns {
+                host: failed.host.clone(),
+                reason: failed.reason.clone(),
+            };
+        }
+        if let Some(tls) = tls_error(inner) {
+            return HttpErrorKind::Tls(tls.to_string());
+        }
+        deepest = Some(inner);
+        source = inner.source();
+    }
+    if err.is_connect() {
+        // `error sending request: client error (Connect): tcp connect error:
+        // <reason>`: the reason is what tells.
+        let reason = deepest.map_or_else(|| chain(&err), ToString::to_string);
+        HttpErrorKind::Connect(reason)
+    } else {
+        HttpErrorKind::Network(chain(&err))
+    }
+}
+
+/// A rustls error, as itself or inside `io::Error`s: tokio-rustls wraps it
+/// in one, and the connector in another. `io::Error::source` skips the
+/// error it wraps, so the chain alone never reaches it.
+fn tls_error<'e>(err: &'e (dyn std::error::Error + 'static)) -> Option<&'e rustls::Error> {
+    if let Some(tls) = err.downcast_ref::<rustls::Error>() {
+        return Some(tls);
+    }
+    let inner: &(dyn std::error::Error + 'static) = err.downcast_ref::<io::Error>()?.get_ref()?;
+    tls_error(inner)
 }
 
 /// An error and its sources, `outer: inner: …`.

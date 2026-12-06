@@ -549,10 +549,17 @@ mod tests {
         let options = SendOptions {
             timeout: Some(Duration::from_millis(200)),
             redirects: Redirects::Manual,
+            cookies: Some(crate::cookie::CookieJar::new()),
         };
 
-        let prepared =
-            prepare_request(&scope, request, &NoSecrets, OnUnresolved::Error, options).unwrap();
+        let prepared = prepare_request(
+            &scope,
+            request,
+            &NoSecrets,
+            OnUnresolved::Error,
+            options.clone(),
+        )
+        .unwrap();
         assert_eq!(
             prepared,
             PreparedRequest {
@@ -575,6 +582,7 @@ mod tests {
         let options = SendOptions::default();
         assert_eq!(options.timeout, Some(Duration::from_secs(30)));
         assert_eq!(options.redirects, Redirects::Follow { max: 10 });
+        assert_eq!(options.cookies, None);
         assert_eq!(PreparedRequest::new("GET", "http://h/").options, options);
     }
 

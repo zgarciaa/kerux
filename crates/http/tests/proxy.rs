@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 
-use kerux_core::{HttpClient, HttpError, PreparedRequest};
+use kerux_core::{HttpClient, HttpErrorKind, PreparedRequest};
 use kerux_http::{Flavor, HttpEngine};
 use serde_json::Value;
 use xtask::server;
@@ -101,10 +101,11 @@ fn child(target: &str) {
     assert_eq!(echo["uri"], "/echo?via=proxy");
 
     // https: a CONNECT tunnel through HTTPS_PROXY. bench-server speaks no
-    // TLS, so the handshake through the tunnel fails.
+    // TLS, so the handshake through the tunnel fails: a TLS error.
     let result = block_on(engine.send(PreparedRequest::new(
         "GET",
         format!("https://{target}/echo"),
     )));
-    assert!(matches!(result, Err(HttpError::Network(_))), "{result:?}");
+    let err = result.unwrap_err();
+    assert!(matches!(err.kind, HttpErrorKind::Tls(_)), "{err:?}");
 }

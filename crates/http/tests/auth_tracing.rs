@@ -115,18 +115,28 @@ fn no_credential_reaches_the_logs() {
             token: kerux_core::model::Sensitive::new(format!("{LITERAL}\n")),
         };
     let bad_header = prepared(&collection, "admin/keys/literal.toml");
+    // Errors start with the shown URL.
     let expected = [
-        "network error: ",
-        "invalid request: bad URL `http://[127.0.0.1:",
-        "invalid request: bad value for header `authorization`",
+        ("http://", "/echo?api_key=***: cannot connect: "),
+        (
+            "http://[127.0.0.1:",
+            "/echo?api_key=***: invalid request: bad URL: ",
+        ),
+        (
+            "http://",
+            ": invalid request: bad value for header `authorization`",
+        ),
     ];
-    for (request, expected) in [refused, bad_url, bad_header].into_iter().zip(expected) {
+    for (request, (start, contains)) in [refused, bad_url, bad_header].into_iter().zip(expected) {
         let _ = writeln!(shown, "{request:?}");
         let error = block_on(engine.send(request)).unwrap_err().to_string();
-        assert!(error.starts_with(expected), "{error}");
+        assert!(
+            error.starts_with(start) && error.contains(contains),
+            "{error}"
+        );
         let _ = writeln!(shown, "{error}");
     }
-    assert!(shown.contains("/echo?api_key=***`"), "{shown}");
+    assert!(shown.contains("/echo?api_key=***: "), "{shown}");
     drop(engine);
 
     let logged = out.lock().unwrap().clone();

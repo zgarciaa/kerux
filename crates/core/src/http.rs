@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
+use crate::cookie::{Cookie, CookieJar};
+
 /// A request ready to go on the wire: variables resolved, the query string
 /// encoded into `url`, the body encoded with its `Content-Type`, auth
 /// applied. [`crate::prepare`] builds it from a
@@ -115,7 +117,7 @@ pub struct RequestBody {
 pub enum BodyChunk {
     Bytes(Vec<u8>),
     /// The whole file, read when the request is sent. A file that cannot be
-    /// opened fails the request with [`HttpError::BodyFile`].
+    /// opened fails the request with [`HttpErrorKind::BodyFile`].
     File(PathBuf),
 }
 
@@ -199,13 +201,19 @@ impl From<Vec<u8>> for RequestBody {
 
 /// How a request is sent: not part of the request file
 /// ([Q28](../../../docs/open-questions.md#q28)); the caller sets them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SendOptions {
     /// The most the whole exchange may take, from sending the request to
     /// the last byte of the response body, redirects included. `None`: no
     /// limit.
     pub timeout: Option<Duration>,
     pub redirects: Redirects,
+    /// The collection's cookie jar: the cookies of every response (each
+    /// redirect's too) go into it, and the next requests send the ones that
+    /// apply, unless they set a `Cookie` header themselves
+    /// ([Q20](../../../docs/open-questions.md#q20)). `None`: no cookie is
+    /// kept or sent.
+    pub cookies: Option<CookieJar>,
 }
 
 /// [Q28](../../../docs/open-questions.md#q28): 30 seconds.
@@ -220,6 +228,7 @@ impl Default for SendOptions {
         SendOptions {
             timeout: Some(DEFAULT_TIMEOUT),
             redirects: Redirects::default(),
+            cookies: None,
         }
     }
 }
@@ -228,7 +237,7 @@ impl Default for SendOptions {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Redirects {
     /// Sends the next request, up to `max` times; one more redirect fails
-    /// with [`HttpError::TooManyRedirects`].
+    /// with [`HttpErrorKind::TooManyRedirects`].
     Follow { max: u32 },
     /// The `3xx` response is the response.
     Manual,
@@ -254,31 +263,83 @@ impl PreparedRequest {
 }
 
 /// The most body a response keeps ([Q22](../../../docs/open-questions.md#q22)):
-/// 100 MiB. The rest is not read.
+/// 100 MiB, decoded. The rest is not read.
 pub const MAX_BODY_BYTES: usize = 100 * 1024 * 1024;
 
-/// A complete response: status, headers and the body, up to the client's
-/// body cap ([`MAX_BODY_BYTES`] by default).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A complete response: the last one when redirects are followed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Response {
     pub status: u16,
-    /// In order, as received. Values that are not UTF-8 are decoded lossily.
+    /// The standard reason phrase of `status` (`OK`, `Not Found`); empty
+    /// for a code that has none.
+    pub reason: String,
+    /// In order, as received, a repeated name repeated. Values that are not
+    /// UTF-8 are decoded lossily.
     pub headers: Vec<(String, String)>,
+    /// The cookies its `Set-Cookie` headers set, in order; a header that
+    /// sets none is left out.
+    pub cookies: Vec<Cookie>,
+    /// Decoded from its `Content-Encoding` (`gzip`, `deflate`, `br`), up to
+    /// the client's body cap ([`MAX_BODY_BYTES`] by default).
     pub body: Vec<u8>,
+    /// The `Content-Encoding` left on `body` when one of its codings is not
+    /// one the client decodes (`zstd`): `body` is then as received. `None`
+    /// when `body` is decoded or was not encoded.
+    pub encoding: Option<String>,
     /// The body was longer than the cap: `body` holds its first bytes only.
     pub truncated: bool,
-    /// From sending the request to the last byte of the body.
-    pub elapsed: Duration,
+    pub size: ResponseSize,
+    pub timings: Timings,
 }
 
-/// Why a request produced no response.
+/// Sizes in bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ResponseSize {
+    /// The status line and the headers as HTTP/1.1 sends them, with each
+    /// line's CRLF and the blank line after them.
+    pub headers: u64,
+    /// The body as transferred, before decoding (after the chunked framing,
+    /// if any). With [`Response::truncated`], what was read before the cap.
+    pub wire: u64,
+    /// The body decoded: `body.len()`.
+    pub decoded: u64,
+}
+
+/// When the response arrived, from sending the request (the first, when
+/// redirects are followed). DNS, connect and TLS are not measured apart
+/// ([Q14](../../../docs/open-questions.md#q14)).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Timings {
+    /// To the response's headers.
+    pub first_byte: Duration,
+    /// To the last byte of the body, decoded.
+    pub total: Duration,
+}
+
+/// Why a request produced no response, and which request: errors name its
+/// [shown](PreparedRequest::shown_url) URL, secrets as `***`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum HttpError {
+pub struct HttpError {
+    /// The URL of the request as sent (before any redirect), shown.
+    pub url: String,
+    pub kind: HttpErrorKind,
+}
+
+/// What went wrong.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HttpErrorKind {
     /// Cancelled through [`RequestHandle::cancel`], a [`Canceller`], or by
     /// dropping the handle.
     Cancelled,
     /// The request could not be built: a bad method, URL or header.
     InvalidRequest(String),
+    /// The host name did not resolve.
+    Dns { host: String, reason: String },
+    /// No connection to the host (or the proxy): refused, unreachable.
+    Connect(String),
+    /// The TLS handshake failed: a certificate that does not verify, a
+    /// server that does not speak TLS.
+    Tls(String),
     /// [`SendOptions::timeout`] ran out before the last byte of the body.
     Timeout(Duration),
     /// A redirect came after following [`Redirects::Follow`]'s `max`.
@@ -286,26 +347,56 @@ pub enum HttpError {
     /// A file of the body could not be opened or read: `path` as the
     /// request names it (resolved against the collection folder).
     BodyFile { path: PathBuf, reason: String },
-    /// Connecting, TLS, writing the request or reading the response failed.
+    /// The body did not decode from its `Content-Encoding`.
+    Decode { encoding: String, reason: String },
+    /// Connected, then writing the request or reading the response failed.
     Network(String),
     /// The client failed: its engine stopped or a request task panicked.
     Engine(String),
 }
 
+impl HttpError {
+    /// `kind` for `request`.
+    pub fn new(request: &PreparedRequest, kind: HttpErrorKind) -> Self {
+        HttpError {
+            url: request.shown_url().to_owned(),
+            kind,
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.kind == HttpErrorKind::Cancelled
+    }
+}
+
 impl fmt::Display for HttpError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.url, self.kind)
+    }
+}
+
+impl fmt::Display for HttpErrorKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            HttpError::Cancelled => write!(f, "cancelled"),
-            HttpError::InvalidRequest(why) => write!(f, "invalid request: {why}"),
-            HttpError::Timeout(after) => write!(f, "timed out after {after:?}"),
-            HttpError::TooManyRedirects { max } => {
+            HttpErrorKind::Cancelled => write!(f, "cancelled"),
+            HttpErrorKind::InvalidRequest(why) => write!(f, "invalid request: {why}"),
+            HttpErrorKind::Dns { host, reason } => {
+                write!(f, "cannot resolve host `{host}`: {reason}")
+            }
+            HttpErrorKind::Connect(why) => write!(f, "cannot connect: {why}"),
+            HttpErrorKind::Tls(why) => write!(f, "TLS error: {why}"),
+            HttpErrorKind::Timeout(after) => write!(f, "timed out after {after:?}"),
+            HttpErrorKind::TooManyRedirects { max } => {
                 write!(f, "too many redirects (more than {max})")
             }
-            HttpError::BodyFile { path, reason } => {
+            HttpErrorKind::BodyFile { path, reason } => {
                 write!(f, "cannot read body file `{}`: {reason}", path.display())
             }
-            HttpError::Network(why) => write!(f, "network error: {why}"),
-            HttpError::Engine(why) => write!(f, "HTTP engine error: {why}"),
+            HttpErrorKind::Decode { encoding, reason } => {
+                write!(f, "cannot decode the `{encoding}` body: {reason}")
+            }
+            HttpErrorKind::Network(why) => write!(f, "network error: {why}"),
+            HttpErrorKind::Engine(why) => write!(f, "HTTP engine error: {why}"),
         }
     }
 }
@@ -324,7 +415,7 @@ type ResultFuture = Pin<Box<dyn Future<Output = Result<Response, HttpError>> + S
 ///
 /// Cancelling (through [`cancel`](Self::cancel), a [`Canceller`], or by
 /// dropping the handle before it resolves) runs the implementation's abort
-/// once and resolves the handle to [`HttpError::Cancelled`] at once, without
+/// once and resolves the handle to [`HttpErrorKind::Cancelled`] at once, without
 /// waiting for the abort to finish.
 ///
 /// The handle can be awaited on any executor: it needs no runtime.
@@ -332,17 +423,23 @@ type ResultFuture = Pin<Box<dyn Future<Output = Result<Response, HttpError>> + S
 pub struct RequestHandle {
     result: ResultFuture,
     cancel: Canceller,
+    /// Shown, for [`HttpErrorKind::Cancelled`].
+    url: String,
     done: bool,
 }
 
 impl RequestHandle {
     /// Wraps an implementation's result future and its abort. `abort` runs
-    /// at most once, on the first cancel.
+    /// at most once, on the first cancel. `shown_url` is the request's
+    /// [`PreparedRequest::shown_url`] (never its `url`), for the error a
+    /// cancel resolves to.
     pub fn new(
+        shown_url: impl Into<String>,
         result: impl Future<Output = Result<Response, HttpError>> + Send + 'static,
         abort: impl FnOnce() + Send + 'static,
     ) -> Self {
         RequestHandle {
+            url: shown_url.into(),
             result: Box::pin(result),
             cancel: Canceller {
                 shared: Arc::new(Shared {
@@ -357,7 +454,7 @@ impl RequestHandle {
 
     /// A handle that has already failed with `error`.
     pub fn failed(error: HttpError) -> Self {
-        Self::new(std::future::ready(Err(error)), || {})
+        Self::new(error.url.clone(), std::future::ready(Err(error)), || {})
     }
 
     /// Cancels the request.
@@ -383,7 +480,10 @@ impl Future for RequestHandle {
             *self.cancel.shared.waker.lock().unwrap() = Some(cx.waker().clone());
         }
         let outcome = if self.cancel.is_cancelled() {
-            Poll::Ready(Err(HttpError::Cancelled))
+            Poll::Ready(Err(HttpError {
+                url: self.url.clone(),
+                kind: HttpErrorKind::Cancelled,
+            }))
         } else {
             self.result.as_mut().poll(cx)
         };
@@ -486,10 +586,23 @@ mod tests {
     fn response() -> Response {
         Response {
             status: 204,
+            reason: "No Content".into(),
             headers: vec![("x".into(), "y".into())],
-            body: Vec::new(),
-            truncated: false,
-            elapsed: Duration::from_millis(1),
+            ..Response::default()
+        }
+    }
+
+    /// The request of the tests: its key is a secret.
+    fn request() -> PreparedRequest {
+        let mut request = PreparedRequest::new("GET", "http://api.test/?key=s3cr3t");
+        request.redaction.url = Some("http://api.test/?key=***".into());
+        request
+    }
+
+    fn cancelled() -> HttpError {
+        HttpError {
+            url: "http://api.test/?key=***".into(),
+            kind: HttpErrorKind::Cancelled,
         }
     }
 
@@ -497,7 +610,7 @@ mod tests {
     fn hanging() -> (RequestHandle, Arc<AtomicUsize>) {
         let aborts = Arc::new(AtomicUsize::new(0));
         let counter = aborts.clone();
-        let handle = RequestHandle::new(std::future::pending(), move || {
+        let handle = RequestHandle::new(request().shown_url(), std::future::pending(), move || {
             counter.fetch_add(1, Ordering::SeqCst);
         });
         (handle, aborts)
@@ -529,16 +642,35 @@ mod tests {
 
     #[test]
     fn resolves_to_the_result() {
-        let handle = RequestHandle::new(std::future::ready(Ok(response())), || {
-            panic!("a finished request is not aborted")
-        });
+        let handle = RequestHandle::new(
+            request().shown_url(),
+            std::future::ready(Ok(response())),
+            || panic!("a finished request is not aborted"),
+        );
         assert_eq!(block_on(handle), Ok(response()));
     }
 
     #[test]
     fn failed_resolves_to_its_error() {
-        let error = HttpError::InvalidRequest("bad URL".into());
+        let error = HttpError::new(&request(), HttpErrorKind::InvalidRequest("bad URL".into()));
         assert_eq!(block_on(RequestHandle::failed(error.clone())), Err(error));
+    }
+
+    #[test]
+    fn errors_name_the_shown_url() {
+        let error = HttpError::new(&request(), HttpErrorKind::Timeout(Duration::from_secs(2)));
+        assert_eq!(
+            error.to_string(),
+            "http://api.test/?key=***: timed out after 2s"
+        );
+        let dns = HttpErrorKind::Dns {
+            host: "api.test".into(),
+            reason: "no such host".into(),
+        };
+        assert_eq!(
+            dns.to_string(),
+            "cannot resolve host `api.test`: no such host"
+        );
     }
 
     #[test]
@@ -549,7 +681,7 @@ mod tests {
         canceller.cancel();
         assert!(canceller.is_cancelled());
         assert_eq!(aborts.load(Ordering::SeqCst), 1);
-        assert_eq!(block_on(handle), Err(HttpError::Cancelled));
+        assert_eq!(block_on(handle), Err(cancelled()));
         assert_eq!(aborts.load(Ordering::SeqCst), 1);
     }
 
@@ -563,7 +695,7 @@ mod tests {
             canceller.cancel();
             at
         });
-        assert_eq!(block_on(handle), Err(HttpError::Cancelled));
+        assert_eq!(block_on(handle), Err(cancelled()));
         let latency = cancelled_at.join().unwrap().elapsed();
         assert!(latency < Duration::from_millis(50), "{latency:?}");
         assert_eq!(aborts.load(Ordering::SeqCst), 1);
@@ -580,9 +712,13 @@ mod tests {
     fn dropping_a_resolved_handle_does_not_abort() {
         let aborts = Arc::new(AtomicUsize::new(0));
         let counter = aborts.clone();
-        let mut handle = RequestHandle::new(std::future::ready(Ok(response())), move || {
-            counter.fetch_add(1, Ordering::SeqCst);
-        });
+        let mut handle = RequestHandle::new(
+            request().shown_url(),
+            std::future::ready(Ok(response())),
+            move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+            },
+        );
         assert!(block_on(&mut handle).is_ok());
         drop(handle);
         assert_eq!(aborts.load(Ordering::SeqCst), 0);
