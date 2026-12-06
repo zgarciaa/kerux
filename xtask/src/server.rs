@@ -19,6 +19,13 @@
 //!   is `/echo`.
 //! - `/redirect-to?url=<url>[&status=<code>]`: `<code>` (default `302`) with
 //!   `Location: <url>` (percent-decoded).
+//! - `/respond?[status=<code>][&header=<name>:<value>]...[&delay_ms=<n>]
+//!   [&body_delay_ms=<n>]`: answers `<code>` (default `200`) with each
+//!   `header` (percent-decoded, in order, repeats kept) and the request's
+//!   body as its body, byte for byte (so a test sends the gzip it wants
+//!   back with `Content-Encoding: gzip`). `delay_ms` waits before the
+//!   headers; `body_delay_ms` sends the headers, then waits before the
+//!   body. Any method.
 //!
 //! Anything else is `404`. The server binds `127.0.0.1` only.
 //!
@@ -31,8 +38,12 @@ use std::net::{SocketAddr, TcpListener};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
 use http_body_util::{BodyExt as _, Full};
-use hyper::body::{Bytes, Incoming};
+use hyper::body::{Bytes, Frame, Incoming, SizeHint};
 use hyper::header::{CONTENT_TYPE, LOCATION};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -45,8 +56,8 @@ pub const JSON_MAX_BYTES: usize = 512 * 1024 * 1024;
 
 const USAGE: &str = "usage: cargo xtask bench-server [--port <port>]
 
-Serves /hang, /json/<bytes>, /echo, /sink, /redirect/<n> and /redirect-to on
-127.0.0.1 until stopped (Ctrl-C).
+Serves /hang, /json/<bytes>, /echo, /sink, /redirect/<n>, /redirect-to and
+/respond on 127.0.0.1 until stopped (Ctrl-C).
 Port 0 (the default) picks a free one.";
 
 /// `cargo xtask bench-server [--port <port>]`: serves in the foreground.
@@ -137,6 +148,7 @@ where
 {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
+        .enable_time()
         .build()?;
     std::thread::Builder::new()
         .name(name.into())
@@ -147,7 +159,7 @@ where
 async fn serve<S, Fut>(listener: TcpListener, service: S)
 where
     S: Fn(Request<Incoming>) -> Fut + Clone + Send + 'static,
-    Fut: std::future::Future<Output = Result<Response<Full<Bytes>>, Infallible>> + Send + 'static,
+    Fut: std::future::Future<Output = Result<Response<Body>, Infallible>> + Send + 'static,
 {
     let listener = match tokio::net::TcpListener::from_std(listener) {
         Ok(listener) => listener,
@@ -172,7 +184,7 @@ where
     }
 }
 
-async fn handle(req: Request<Incoming>) -> Response<Full<Bytes>> {
+async fn handle(req: Request<Incoming>) -> Response<Body> {
     let path = req.uri().path().to_owned();
     if path == "/hang" {
         std::future::pending::<()>().await;
@@ -195,6 +207,8 @@ async fn handle(req: Request<Incoming>) -> Response<Full<Bytes>> {
             }
             Err(_) => bad_request("/redirect/<n> takes a number\n"),
         }
+    } else if path == "/respond" {
+        respond(req).await
     } else if path == "/redirect-to" {
         let uri = drain(req).await;
         match query_param(&uri, "url") {
@@ -224,7 +238,7 @@ async fn drain(req: Request<Incoming>) -> Uri {
 
 /// A redirect to `location` with the `status` of `uri`'s query (`302` by
 /// default).
-fn redirect(uri: &Uri, location: &str) -> Response<Full<Bytes>> {
+fn redirect(uri: &Uri, location: &str) -> Response<Body> {
     let status = query_param(uri, "status")
         .and_then(|code| code.parse::<u16>().ok())
         .and_then(|code| StatusCode::from_u16(code).ok())
@@ -237,6 +251,62 @@ fn redirect(uri: &Uri, location: &str) -> Response<Full<Bytes>> {
         }
         Err(_) => bad_request("the Location is not a valid header value\n"),
     }
+}
+
+/// `/respond`: the status and headers of the query, the request's body as
+/// the body.
+async fn respond(req: Request<Incoming>) -> Response<Body> {
+    let (parts, incoming) = req.into_parts();
+    let bytes = match incoming.collect().await {
+        Ok(collected) => collected.to_bytes(),
+        Err(_) => return bad_request("the request body failed\n"),
+    };
+    let uri = parts.uri;
+    let millis = |name| {
+        query_param(&uri, name)
+            .and_then(|ms| ms.parse().ok())
+            .map(Duration::from_millis)
+    };
+    if let Some(delay) = millis("delay_ms") {
+        tokio::time::sleep(delay).await;
+    }
+    let status = match query_param(&uri, "status").map(|code| code.parse::<u16>()) {
+        None => StatusCode::OK,
+        Some(code) => match code.ok().and_then(|code| StatusCode::from_u16(code).ok()) {
+            Some(status) => status,
+            None => return bad_request("/respond takes status=<code>\n"),
+        },
+    };
+    let body = match millis("body_delay_ms") {
+        Some(delay) => Body::delayed(bytes, delay),
+        None => Body::full(bytes),
+    };
+    let mut response = Response::new(body);
+    *response.status_mut() = status;
+    for header in query_params(&uri, "header") {
+        let parsed = header.split_once(':').and_then(|(name, value)| {
+            Some((
+                hyper::header::HeaderName::from_bytes(name.trim().as_bytes()).ok()?,
+                hyper::header::HeaderValue::from_str(value.trim()).ok()?,
+            ))
+        });
+        let Some((name, value)) = parsed else {
+            return bad_request(&format!("bad header `{header}`\n"));
+        };
+        response.headers_mut().append(name, value);
+    }
+    response
+}
+
+/// Every value of `name` in `uri`'s query, percent-decoded, in order.
+fn query_params<'u>(uri: &'u Uri, name: &'u str) -> impl Iterator<Item = String> + 'u {
+    uri.query()
+        .unwrap_or_default()
+        .split('&')
+        .filter_map(move |pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            (key == name).then(|| percent_decode(value))
+        })
 }
 
 /// The first value of `name` in `uri`'s query, percent-decoded.
@@ -270,7 +340,7 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn bad_request(message: &str) -> Response<Full<Bytes>> {
+fn bad_request(message: &str) -> Response<Body> {
     body(
         StatusCode::BAD_REQUEST,
         "text/plain",
@@ -280,7 +350,7 @@ fn bad_request(message: &str) -> Response<Full<Bytes>> {
 
 /// One request to the [`Proxy`]: logged, then forwarded or tunnelled.
 /// Upstream failures answer `502`.
-async fn proxy(req: Request<Incoming>, seen: Arc<Mutex<Vec<String>>>) -> Response<Full<Bytes>> {
+async fn proxy(req: Request<Incoming>, seen: Arc<Mutex<Vec<String>>>) -> Response<Body> {
     seen.lock()
         .unwrap()
         .push(format!("{} {}", req.method(), req.uri()));
@@ -332,12 +402,12 @@ async fn proxy(req: Request<Incoming>, seen: Arc<Mutex<Vec<String>>>) -> Respons
     };
     let (parts, incoming) = response.into_parts();
     match incoming.collect().await {
-        Ok(collected) => Response::from_parts(parts, Full::new(collected.to_bytes())),
+        Ok(collected) => Response::from_parts(parts, Body::full(collected.to_bytes())),
         Err(err) => bad_gateway(&format!("{authority}: {err}\n")),
     }
 }
 
-fn bad_gateway(message: &str) -> Response<Full<Bytes>> {
+fn bad_gateway(message: &str) -> Response<Body> {
     body(
         StatusCode::BAD_GATEWAY,
         "text/plain",
@@ -345,7 +415,7 @@ fn bad_gateway(message: &str) -> Response<Full<Bytes>> {
     )
 }
 
-async fn echo(req: Request<Incoming>) -> Response<Full<Bytes>> {
+async fn echo(req: Request<Incoming>) -> Response<Body> {
     let (parts, incoming) = req.into_parts();
     let bytes = match incoming.collect().await {
         Ok(collected) => collected.to_bytes(),
@@ -371,7 +441,7 @@ async fn echo(req: Request<Incoming>) -> Response<Full<Bytes>> {
 }
 
 /// `/sink`: the body counted and hashed frame by frame, never held whole.
-async fn sink(req: Request<Incoming>) -> Response<Full<Bytes>> {
+async fn sink(req: Request<Incoming>) -> Response<Body> {
     let (parts, mut incoming) = req.into_parts();
     let mut len = 0u64;
     let mut hash = FNV_OFFSET;
@@ -429,13 +499,70 @@ pub fn hex(bytes: &[u8]) -> String {
     out
 }
 
-fn body(status: StatusCode, content_type: &str, bytes: Vec<u8>) -> Response<Full<Bytes>> {
-    let mut response = Response::new(Full::new(Bytes::from(bytes)));
+fn body(status: StatusCode, content_type: &str, bytes: Vec<u8>) -> Response<Body> {
+    let mut response = Response::new(Body::full(Bytes::from(bytes)));
     *response.status_mut() = status;
     if let Ok(value) = content_type.parse() {
         response.headers_mut().insert(CONTENT_TYPE, value);
     }
     response
+}
+
+/// The server's response bodies: bytes sent at once, or after a wait (the
+/// headers go first). Its length is known either way, so it is sent with a
+/// `Content-Length`.
+struct Body {
+    wait: Option<Pin<Box<tokio::time::Sleep>>>,
+    bytes: Option<Bytes>,
+    len: u64,
+}
+
+impl Body {
+    fn full(bytes: Bytes) -> Self {
+        Body {
+            wait: None,
+            len: bytes.len() as u64,
+            bytes: Some(bytes),
+        }
+    }
+
+    fn delayed(bytes: Bytes, delay: Duration) -> Self {
+        Body {
+            wait: Some(Box::pin(tokio::time::sleep(delay))),
+            ..Body::full(bytes)
+        }
+    }
+}
+
+impl hyper::body::Body for Body {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        if let Some(wait) = &mut self.wait {
+            if wait.as_mut().poll(cx).is_pending() {
+                return Poll::Pending;
+            }
+            self.wait = None;
+        }
+        Poll::Ready(
+            self.bytes
+                .take()
+                .filter(|bytes| !bytes.is_empty())
+                .map(|bytes| Ok(Frame::data(bytes))),
+        )
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.wait.is_none() && self.bytes.as_ref().is_none_or(Bytes::is_empty)
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.len)
+    }
 }
 
 /// A JSON document of exactly `len` bytes (`len >= 2`): `[`, compact records
@@ -485,7 +612,7 @@ fn record(i: u64, out: &mut Vec<u8>) {
 mod tests {
     use std::io::{BufRead, BufReader, Read as _};
     use std::net::TcpStream;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use super::*;
 
@@ -640,6 +767,38 @@ mod tests {
     }
 
     #[test]
+    fn respond_sends_the_status_headers_and_body_asked_for() {
+        let addr = spawn(0).unwrap();
+        let started = Instant::now();
+        let (status, headers, body) = exchange(
+            addr,
+            "POST /respond?status=201&header=Set-Cookie:a%3D1%3B%20Path%3D%2F\
+             &header=X-Many:1&header=set-cookie:b%3D2&delay_ms=100&body_delay_ms=100 HTTP/1.1\r\n\
+             Host: x\r\nContent-Length: 3\r\n\r\n\x1f\x00z",
+        );
+        assert!(started.elapsed() >= Duration::from_millis(200));
+        assert_eq!(status, "HTTP/1.1 201 Created");
+        let ours: Vec<&str> = headers
+            .iter()
+            .map(String::as_str)
+            .filter(|line| line.starts_with("set-cookie") || line.starts_with("x-"))
+            .collect();
+        assert_eq!(
+            ours,
+            ["set-cookie: a=1; path=/", "set-cookie: b=2", "x-many: 1"]
+        );
+        assert!(
+            headers.contains(&"content-length: 3".to_owned()),
+            "{headers:?}"
+        );
+        assert_eq!(body, "\x1f\x00z");
+
+        let (status, _, body) = exchange(addr, "GET /respond HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert_eq!(status, "HTTP/1.1 200 OK");
+        assert_eq!(body, "");
+    }
+
+    #[test]
     fn serves_json_echo_and_404() {
         let addr = spawn(0).unwrap();
 
@@ -666,6 +825,13 @@ mod tests {
 
         let (status, _) = get(addr, "GET /nope HTTP/1.1\r\nHost: x\r\n\r\n");
         assert_eq!(status, "HTTP/1.1 404 Not Found");
+        let (status, _) = get(addr, "GET /respond?status=abc HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert_eq!(status, "HTTP/1.1 400 Bad Request");
+        let (status, _) = get(
+            addr,
+            "GET /respond?header=nocolon HTTP/1.1\r\nHost: x\r\n\r\n",
+        );
+        assert_eq!(status, "HTTP/1.1 400 Bad Request");
         let (status, _) = get(addr, "GET /json/1 HTTP/1.1\r\nHost: x\r\n\r\n");
         assert_eq!(status, "HTTP/1.1 400 Bad Request");
     }
