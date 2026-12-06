@@ -74,7 +74,13 @@ keychain falls through, an empty variable is unset),
 `Commands::set_secret` / `forget_secret` / `save_environment`,
 `EnvironmentEntry` with a revision; `kerux_storage::OsKeychain` over
 `keyring-core` (entries: service `kerux`, user `<id>/<env>/<name>`), mock
-store in tests. Next: Phase 1 milestone 12 (history in SQLite); Phase 2
+store in tests. Milestone 12 (history) done 2026-12-06:
+`kerux_core::history` (`Entry::new` redacts the request and what the
+response repeats of it, `History` trait), `Redaction` carries the shown
+body and the secret values; `kerux_storage::SqliteHistory` (rusqlite
+bundled, one thread, `history.db` in the local data folder, 1,000 entries
+by default, 1 MiB of bodies each); nothing calls it yet (Q30 proposed: the
+CLI does not). Next: Phase 1 milestone 13 (declarative asserts); Phase 2
 after Phase 1's exit.
 
 ## Hard rules
