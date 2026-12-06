@@ -78,10 +78,10 @@ impl RequestState {
             Ok(response) => RequestState::Received {
                 status: response.status,
                 bytes: response.body.len(),
-                elapsed: response.elapsed,
+                elapsed: response.timings.total,
                 truncated: response.truncated,
             },
-            Err(HttpError::Cancelled) => RequestState::Cancelled,
+            Err(err) if err.is_cancelled() => RequestState::Cancelled,
             Err(err) => RequestState::Failed(err.to_string().into()),
         }
     }
@@ -546,7 +546,7 @@ mod tests {
 
     use gpui_kit::component::{IndexPath, Root};
     use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext};
-    use kerux_core::RequestHandle;
+    use kerux_core::{HttpErrorKind, RequestHandle, Timings};
 
     use super::*;
 
@@ -592,9 +592,11 @@ mod tests {
     impl HttpClient for FakeClient {
         fn send(&self, request: PreparedRequest) -> RequestHandle {
             let pending = Arc::new(Pending::default());
+            let shown = request.shown_url().to_owned();
             self.sent.lock().unwrap().push((request, pending.clone()));
             let waiting = pending.clone();
             RequestHandle::new(
+                shown,
                 poll_fn(move |task| match waiting.result.lock().unwrap().take() {
                     Some(result) => Poll::Ready(result),
                     None => {
@@ -723,7 +725,7 @@ mod tests {
         assert!(client.aborted(0), "the client's request was not aborted");
 
         // A result that arrives after the cancel changes nothing.
-        client.resolve(0, Err(HttpError::Network("late".into())));
+        client.resolve(0, Err(network_error("late")));
         cx.run_until_parked();
         assert_eq!(state(&view, cx), RequestState::Cancelled);
 
@@ -735,10 +737,12 @@ mod tests {
             1,
             Ok(Response {
                 status: 200,
-                headers: Vec::new(),
                 body: b"{}".to_vec(),
-                truncated: false,
-                elapsed: Duration::from_millis(7),
+                timings: Timings {
+                    first_byte: Duration::from_millis(5),
+                    total: Duration::from_millis(7),
+                },
+                ..Response::default()
             }),
         );
         cx.run_until_parked();
@@ -757,11 +761,20 @@ mod tests {
     fn ok(body: &[u8]) -> Result<Response, HttpError> {
         Ok(Response {
             status: 200,
-            headers: Vec::new(),
             body: body.to_vec(),
-            truncated: false,
-            elapsed: Duration::from_millis(1),
+            timings: Timings {
+                first_byte: Duration::from_millis(1),
+                total: Duration::from_millis(1),
+            },
+            ..Response::default()
         })
+    }
+
+    fn network_error(why: &str) -> HttpError {
+        HttpError {
+            url: "http://127.0.0.1:1/".into(),
+            kind: HttpErrorKind::Network(why.into()),
+        }
     }
 
     /// The viewer's lines as text, or `None` with no viewer open.
@@ -853,11 +866,11 @@ mod tests {
         cx.simulate_input("http://localhost:1/");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        client.resolve(0, Err(HttpError::Network("connection refused".into())));
+        client.resolve(0, Err(network_error("connection reset")));
         cx.run_until_parked();
         assert_eq!(
             state(&view, cx),
-            RequestState::Failed("network error: connection refused".into())
+            RequestState::Failed("http://127.0.0.1:1/: network error: connection reset".into())
         );
     }
 

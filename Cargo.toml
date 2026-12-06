@@ -56,6 +56,13 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 http-body = "1"
 bytes = { version = "1", default-features = false, features = ["std"] }
 
+# kerux-http: response bodies decoded while they arrive, so that the wire
+# size is kept and the body cap applies to the decoded bytes. flate2 (gzip,
+# deflate) is already in the tree through GPUI, with the same backend;
+# brotli-decompressor (br) is new, decoder only (approved 2026-12-05).
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+brotli-decompressor = "6"
+
 # kerux-http: one `debug` event per request and response, with secrets shown
 # as `***`. Already in the tree through hyper-util and GPUI, same version: no
 # new package (approved 2026-12-05). No subscriber ships yet; the CLI adds

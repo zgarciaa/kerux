@@ -1,7 +1,7 @@
 //! Request bodies on the wire. `core` encodes a body into chunks of bytes
 //! and files ([`RequestBody`]); here the files are checked before the
 //! request goes out (a missing one fails it with
-//! [`HttpError::BodyFile`], naming it) and read while it is sent, a block
+//! [`HttpErrorKind::BodyFile`], naming it) and read while it is sent, a block
 //! at a time, so a large file is streamed rather than held. The body's
 //! length is known from the files' sizes, so it is sent with a
 //! `Content-Length`.
@@ -14,7 +14,7 @@ use std::task::{Context, Poll, ready};
 
 use bytes::Bytes;
 use http_body::{Frame, SizeHint};
-use kerux_core::{BodyChunk, HttpError, RequestBody};
+use kerux_core::{BodyChunk, HttpErrorKind, RequestBody};
 use tokio::io::{AsyncRead, ReadBuf};
 
 /// The most of a file read at a time.
@@ -40,7 +40,7 @@ enum Planned {
 
 impl Plan {
     /// The body's pieces, with each file's size; `None` for no body.
-    pub(crate) async fn check(body: RequestBody) -> Result<Option<Plan>, HttpError> {
+    pub(crate) async fn check(body: RequestBody) -> Result<Option<Plan>, HttpErrorKind> {
         if body.is_none() {
             return Ok(None);
         }
@@ -54,7 +54,7 @@ impl Plan {
                         .await
                         .map_err(|err| file_error(&path, &err))?;
                     if !metadata.is_file() {
-                        return Err(HttpError::BodyFile {
+                        return Err(HttpErrorKind::BodyFile {
                             path,
                             reason: "it is not a file".into(),
                         });
@@ -81,7 +81,7 @@ impl Plan {
 
     /// The body to send: shared bytes when it has no file, otherwise a
     /// stream that opens its files now and reads them as it goes.
-    pub(crate) async fn open(&self) -> Result<reqwest::Body, HttpError> {
+    pub(crate) async fn open(&self) -> Result<reqwest::Body, HttpErrorKind> {
         if let [Planned::Bytes(bytes)] = self.pieces.as_slice() {
             return Ok(reqwest::Body::from(bytes.clone()));
         }
@@ -106,12 +106,12 @@ impl Plan {
     }
 }
 
-fn file_error(path: &Path, err: &io::Error) -> HttpError {
+fn file_error(path: &Path, err: &io::Error) -> HttpErrorKind {
     let reason = match err.kind() {
         io::ErrorKind::NotFound => "the file does not exist".to_owned(),
         _ => err.to_string(),
     };
-    HttpError::BodyFile {
+    HttpErrorKind::BodyFile {
         path: path.to_owned(),
         reason,
     }

@@ -16,7 +16,11 @@ bytes.workspace = true
 # `fs`: body files are read on tokio's blocking pool while they are sent.
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "fs"] }
 tracing.workspace = true
+flate2.workspace = true
+brotli-decompressor.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+# Tests compress the bodies bench-server sends back (encoders included).
+flate2.workspace = true
 xtask.workspace = true

@@ -11,7 +11,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
-use kerux_core::{HttpClient, HttpError, PreparedRequest, RequestHandle, Response};
+use kerux_core::{HttpClient, HttpError, HttpErrorKind, PreparedRequest, RequestHandle, Response};
 use kerux_http::{Flavor, HttpEngine};
 use xtask::server;
 
@@ -142,18 +142,24 @@ fn bad_requests_fail_without_reaching_the_network() {
     let engine = HttpEngine::start(Flavor::default()).unwrap();
     let bad_url = block_on(engine.send(PreparedRequest::new("GET", "not a url")));
     assert!(
-        matches!(bad_url, Err(HttpError::InvalidRequest(_))),
+        matches!(&bad_url, Err(HttpError { kind: HttpErrorKind::InvalidRequest(_), url }) if url == "not a url"),
         "{bad_url:?}"
     );
     let bad_method = block_on(engine.send(PreparedRequest::new("GE T", "http://127.0.0.1/")));
     assert!(
-        matches!(bad_method, Err(HttpError::InvalidRequest(_))),
+        matches!(
+            bad_method,
+            Err(HttpError {
+                kind: HttpErrorKind::InvalidRequest(_),
+                ..
+            })
+        ),
         "{bad_method:?}"
     );
 }
 
 #[test]
-fn a_refused_connection_is_a_network_error() {
+fn a_refused_connection_is_a_connect_error() {
     // Bind and drop a listener: nothing listens on that port afterwards.
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -165,7 +171,11 @@ fn a_refused_connection_is_a_network_error() {
         "GET",
         format!("http://127.0.0.1:{port}/"),
     )));
-    assert!(matches!(result, Err(HttpError::Network(_))), "{result:?}");
+    let err = result.unwrap_err();
+    assert!(matches!(err.kind, HttpErrorKind::Connect(_)), "{err:?}");
+    assert_eq!(err.url, format!("http://127.0.0.1:{port}/"));
+    // The OS's words, not reqwest's wrapping.
+    assert!(!err.to_string().contains("error sending request"), "{err}");
 }
 
 #[test]
@@ -195,7 +205,11 @@ fn cancelling_a_hung_request_resolves_at_once_and_leaves_no_task() {
             .recv_timeout(Duration::from_secs(5))
             .expect("the handle resolves after a cancel");
         let latency = cancelled_at.elapsed();
-        assert_eq!(outcome, Err(HttpError::Cancelled), "{flavor:?}");
+        assert_eq!(
+            outcome.map_err(|err| err.kind),
+            Err(HttpErrorKind::Cancelled),
+            "{flavor:?}"
+        );
         assert!(
             latency <= CANCEL_WITHIN,
             "{flavor:?}: resolved after {latency:?}"
@@ -234,7 +248,9 @@ fn a_request_after_a_cancel_works() {
     let hung = engine.send(PreparedRequest::new("GET", format!("http://{addr}/hang")));
     thread::sleep(Duration::from_millis(100));
     hung.cancel();
-    assert_eq!(block_on(hung), Err(HttpError::Cancelled));
+    let err = block_on(hung).unwrap_err();
+    assert!(err.is_cancelled(), "{err:?}");
+    assert_eq!(err.url, format!("http://{addr}/hang"));
 
     let response = block_on(engine.send(PreparedRequest::new(
         "GET",

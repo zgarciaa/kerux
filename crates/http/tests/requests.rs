@@ -18,7 +18,8 @@ use kerux_core::model::{
 };
 use kerux_core::vars::{NoSecrets, OnUnresolved, Scope};
 use kerux_core::{
-    HttpClient, HttpError, PreparedRequest, Redirects, Response, SendOptions, prepare_request,
+    HttpClient, HttpError, HttpErrorKind, PreparedRequest, Redirects, Response, SendOptions,
+    prepare_request,
 };
 use kerux_http::{Flavor, HttpEngine};
 use serde_json::{Value, json};
@@ -139,7 +140,7 @@ fn every_method_reaches_the_server() {
     ] {
         let echo = echo(
             &engine,
-            prepare(request(method, "{{base_url}}/echo"), addr, options),
+            prepare(request(method, "{{base_url}}/echo"), addr, options.clone()),
         );
         assert_eq!(echo["method"], method);
     }
@@ -219,18 +220,22 @@ fn a_request_past_its_timeout_fails_with_timeout() {
     };
     for flavor in [Flavor::CurrentThread, Flavor::MultiThread { workers: 2 }] {
         let engine = HttpEngine::start(flavor).unwrap();
-        let hang = prepare(request("GET", "{{base_url}}/hang"), addr, options);
+        let hang = prepare(request("GET", "{{base_url}}/hang"), addr, options.clone());
         let started = Instant::now();
         let result = send(&engine, hang);
         let took = started.elapsed();
-        assert_eq!(result, Err(HttpError::Timeout(limit)), "{flavor:?}");
+        assert_eq!(
+            result.map_err(|err| err.kind),
+            Err(HttpErrorKind::Timeout(limit)),
+            "{flavor:?}"
+        );
         assert!(
             took >= limit && took < Duration::from_millis(250),
             "{flavor:?}: {took:?}"
         );
 
         // A fast request is not affected.
-        let fast = prepare(request("GET", "{{base_url}}/echo"), addr, options);
+        let fast = prepare(request("GET", "{{base_url}}/echo"), addr, options.clone());
         assert_eq!(send(&engine, fast).unwrap().status, 200, "{flavor:?}");
     }
 }
@@ -259,15 +264,15 @@ fn redirects_are_followed_up_to_the_limit() {
     let echo: Value = serde_json::from_slice(&response.body).unwrap();
     assert_eq!(echo["uri"], "/redirect/0");
     assert_eq!(
-        chain(11, Redirects::default()),
-        Err(HttpError::TooManyRedirects { max: 10 })
+        chain(11, Redirects::default()).map_err(|err| err.kind),
+        Err(HttpErrorKind::TooManyRedirects { max: 10 })
     );
 
     // Per request.
     assert_eq!(chain(3, Redirects::Follow { max: 3 }).unwrap().status, 200);
     assert_eq!(
-        chain(3, Redirects::Follow { max: 2 }),
-        Err(HttpError::TooManyRedirects { max: 2 })
+        chain(3, Redirects::Follow { max: 2 }).map_err(|err| err.kind),
+        Err(HttpErrorKind::TooManyRedirects { max: 2 })
     );
     let manual = chain(3, Redirects::Manual).unwrap();
     assert_eq!(manual.status, 302);
