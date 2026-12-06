@@ -14,6 +14,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use crate::cookie::{Cookie, CookieJar};
+use crate::model::Sensitive;
 
 /// A request ready to go on the wire: variables resolved, the query string
 /// encoded into `url`, the body encoded with its `Content-Type`, auth
@@ -49,9 +50,13 @@ pub struct Redaction {
     /// secret as `***`. In index order. They are not sent to another origin
     /// on a redirect.
     pub headers: Vec<(usize, String)>,
-    /// The body holds a secret. A body is not shown redacted: whoever shows
-    /// one (the history) leaves it out.
-    pub body: bool,
+    /// `body` with each secret as `***`, encoded the same way; `None` when
+    /// the body holds none.
+    pub body: Option<RequestBody>,
+    /// The secrets the request holds (secret variables, credential fields,
+    /// the encoded Basic credentials), without repeats. The history looks
+    /// for them in the response, which may repeat what was sent.
+    pub secrets: Vec<Sensitive>,
 }
 
 impl PreparedRequest {
@@ -74,6 +79,11 @@ impl PreparedRequest {
             )
     }
 
+    /// The body as the history shows it: each secret as `***`.
+    pub fn shown_body(&self) -> &RequestBody {
+        self.redaction.body.as_ref().unwrap_or(&self.body)
+    }
+
     /// Whether the header at `index` holds a secret.
     pub fn is_secret_header(&self, index: usize) -> bool {
         self.redaction.headers.iter().any(|(at, _)| *at == index)
@@ -93,7 +103,7 @@ impl fmt::Debug for PreparedRequest {
         out.field("method", &self.method)
             .field("url", &self.shown_url())
             .field("headers", &headers);
-        if self.redaction.body {
+        if self.redaction.body.is_some() {
             out.field("body", &Hidden);
         } else {
             out.field("body", &self.body);

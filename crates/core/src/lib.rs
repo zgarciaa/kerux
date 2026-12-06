@@ -1,13 +1,14 @@
 //! The Kerux engine: collection model, variables and environments, the run
 //! loop, asserts and the view models the GUI renders.
 //!
-//! It defines the `HttpClient`, `ScriptEngine` and `Storage` traits and
-//! depends on no implementation crate and no UI crate; `cargo xtask
+//! It defines the `HttpClient`, `ScriptEngine`, `Storage` and `History`
+//! traits and depends on no implementation crate and no UI crate; `cargo xtask
 //! arch-check` enforces that rule. The [`commands`] that change a
 //! collection live here too, so the GUI and the CLI share them.
 
 pub mod commands;
 pub mod cookie;
+pub mod history;
 pub mod http;
 pub mod model;
 pub mod prepare;
@@ -18,6 +19,7 @@ pub mod view;
 
 pub use commands::{CommandError, Commands};
 pub use cookie::{Cookie, CookieJar, CookieUrl};
+pub use history::{History, HistoryError};
 pub use http::{
     BodyChunk, Canceller, DEFAULT_MAX_REDIRECTS, DEFAULT_TIMEOUT, HttpClient, HttpError,
     HttpErrorKind, MAX_BODY_BYTES, PreparedRequest, Redaction, Redirects, RequestBody,

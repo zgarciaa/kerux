@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::http::{BodyChunk, PreparedRequest, Redaction, RequestBody, SendOptions};
-use crate::model::{ApiKeyLocation, Request};
+use crate::model::{ApiKeyLocation, Request, Sensitive};
 use crate::vars::{
     HIDDEN, OnUnresolved, ResolveError, ResolvedAuth, ResolvedBody, ResolvedPart,
     ResolvedPartContent, ResolvedRequest, Scope, SecretStore, Text, resolve_request,
@@ -50,7 +50,10 @@ fn prepare_with_boundary(
     options: SendOptions,
     boundary: &str,
 ) -> PreparedRequest {
-    let mut redaction = Redaction::default();
+    let mut redaction = Redaction {
+        secrets: secrets_of(&resolved),
+        ..Redaction::default()
+    };
     let mut query = resolved.query;
     let mut headers: Vec<(String, String)> = Vec::with_capacity(resolved.headers.len() + 2);
     for (name, value) in resolved.headers {
@@ -71,9 +74,11 @@ fn prepare_with_boundary(
         )),
         ResolvedAuth::Basic { username, password } => {
             let credentials = format!("{}:{}", username.as_str(), password.as_str());
+            let credentials = base64(credentials.as_bytes());
+            redaction.secrets.push(Sensitive::new(credentials.clone()));
             Some((
                 "Authorization".to_owned(),
-                format!("Basic {}", base64(credentials.as_bytes())),
+                format!("Basic {credentials}"),
                 format!("Basic {HIDDEN}"),
             ))
         }
@@ -121,8 +126,10 @@ fn prepare_with_boundary(
     let body = match resolved.body {
         None => RequestBody::default(),
         Some(body) => {
-            redaction.body = body_is_secret(&body);
-            let (body, content_type) = encode_body(body, root, boundary);
+            if body_texts(&body).into_iter().any(Text::is_secret) {
+                redaction.body = Some(encode_body(&body, root, boundary, true).0);
+            }
+            let (body, content_type) = encode_body(&body, root, boundary, false);
             set_content_type(&mut headers, content_type, boundary);
             body
         }
@@ -137,23 +144,51 @@ fn prepare_with_boundary(
     }
 }
 
-/// Whether any text of `body` holds a secret.
-fn body_is_secret(body: &ResolvedBody) -> bool {
-    let secret = |text: &Option<Text>| text.as_ref().is_some_and(Text::is_secret);
+/// Every secret in `resolved`, without repeats.
+fn secrets_of(resolved: &ResolvedRequest) -> Vec<Sensitive> {
+    let mut texts = vec![&resolved.url];
+    for (name, value) in resolved.query.iter().chain(&resolved.headers) {
+        texts.extend([name, value]);
+    }
+    if let Some(body) = &resolved.body {
+        texts.extend(body_texts(body));
+    }
+    match &resolved.auth {
+        ResolvedAuth::None => {}
+        ResolvedAuth::Bearer { token } => texts.push(token),
+        ResolvedAuth::Basic { username, password } => texts.extend([username, password]),
+        ResolvedAuth::ApiKey { name, value, .. } => texts.extend([name, value]),
+    }
+    let mut secrets = Vec::new();
+    for secret in texts.into_iter().flat_map(Text::secrets) {
+        if !secrets.contains(secret) {
+            secrets.push(secret.clone());
+        }
+    }
+    secrets
+}
+
+/// Every text of `body`.
+fn body_texts(body: &ResolvedBody) -> Vec<&Text> {
     match body {
-        ResolvedBody::Json(content) | ResolvedBody::Xml(content) => content.is_secret(),
+        ResolvedBody::Json(content) | ResolvedBody::Xml(content) => vec![content],
         ResolvedBody::Text {
             content,
             content_type,
-        } => content.is_secret() || secret(content_type),
-        ResolvedBody::Form(fields) => fields.iter().any(|(n, v)| n.is_secret() || v.is_secret()),
-        ResolvedBody::Multipart(parts) => parts.iter().any(|part| {
-            let content = match &part.content {
-                ResolvedPartContent::Text(text) | ResolvedPartContent::File(text) => text,
-            };
-            part.name.is_secret() || content.is_secret() || secret(&part.content_type)
-        }),
-        ResolvedBody::File { path, content_type } => path.is_secret() || secret(content_type),
+        }
+        | ResolvedBody::File {
+            path: content,
+            content_type,
+        } => std::iter::once(content).chain(content_type).collect(),
+        ResolvedBody::Form(fields) => fields.iter().flat_map(|(n, v)| [n, v]).collect(),
+        ResolvedBody::Multipart(parts) => parts
+            .iter()
+            .flat_map(|part| {
+                let (ResolvedPartContent::Text(content) | ResolvedPartContent::File(content)) =
+                    &part.content;
+                [&part.name, content].into_iter().chain(&part.content_type)
+            })
+            .collect(),
     }
 }
 
@@ -202,39 +237,56 @@ enum ContentType {
     Multipart,
 }
 
+/// Which form of a text goes into a body: [`Text::as_str`] or
+/// [`Text::shown`].
+type Form = fn(&Text) -> &str;
+
 /// The body's bytes and its default `Content-Type`
-/// ([spec](../../../docs/collection-format.md#body)).
-fn encode_body(body: ResolvedBody, root: &Path, boundary: &str) -> (RequestBody, ContentType) {
-    let given_or = |given: Option<crate::vars::Text>, default: &str| {
-        ContentType::Value(given.map_or_else(|| default.to_owned(), |t| t.into_string()))
+/// ([spec](../../../docs/collection-format.md#body)): the ones that are sent,
+/// or the `shown` ones of its [`Redaction`], each secret as `***`.
+fn encode_body(
+    body: &ResolvedBody,
+    root: &Path,
+    boundary: &str,
+    shown: bool,
+) -> (RequestBody, ContentType) {
+    let form: Form = if shown { Text::shown } else { Text::as_str };
+    let given_or = |given: &Option<Text>, default: &str| {
+        ContentType::Value(given.as_ref().map_or(default, |t| t.as_str()).to_owned())
     };
     match body {
         ResolvedBody::Json(content) => (
-            RequestBody::bytes(content.into_string()),
-            given_or(None, "application/json"),
+            RequestBody::bytes(form(content)),
+            given_or(&None, "application/json"),
         ),
         ResolvedBody::Xml(content) => (
-            RequestBody::bytes(content.into_string()),
-            given_or(None, "application/xml"),
+            RequestBody::bytes(form(content)),
+            given_or(&None, "application/xml"),
         ),
         ResolvedBody::Text {
             content,
             content_type,
         } => (
-            RequestBody::bytes(content.into_string()),
+            RequestBody::bytes(form(content)),
             given_or(content_type, "text/plain; charset=utf-8"),
         ),
-        ResolvedBody::Form(fields) => (
-            RequestBody::bytes(form_urlencoded(
-                fields.iter().map(|(n, v)| (n.as_str(), v.as_str())),
-            )),
-            given_or(None, "application/x-www-form-urlencoded"),
-        ),
-        ResolvedBody::Multipart(parts) => {
-            (multipart(parts, root, boundary), ContentType::Multipart)
+        ResolvedBody::Form(fields) => {
+            let mut encoded = form_urlencoded(fields.iter().map(|(n, v)| (form(n), form(v))));
+            if shown {
+                // `***` stays readable, as in the shown URL.
+                encoded = encoded.replace("%2A%2A%2A", HIDDEN);
+            }
+            (
+                RequestBody::bytes(encoded),
+                given_or(&None, "application/x-www-form-urlencoded"),
+            )
         }
+        ResolvedBody::Multipart(parts) => (
+            multipart(parts, root, boundary, form),
+            ContentType::Multipart,
+        ),
         ResolvedBody::File { path, content_type } => (
-            RequestBody::file(root.join(path.as_str())),
+            RequestBody::file(root.join(form(path))),
             given_or(content_type, "application/octet-stream"),
         ),
     }
@@ -289,15 +341,15 @@ pub fn form_urlencoded<'f>(fields: impl IntoIterator<Item = (&'f str, &'f str)>)
 /// of its path) and `application/octet-stream` unless it sets a type; its
 /// bytes are the file's, read when the request is sent. A text part has no
 /// `Content-Type` unless it sets one (RFC 7578: `text/plain`).
-fn multipart(parts: Vec<ResolvedPart>, root: &Path, boundary: &str) -> RequestBody {
+fn multipart(parts: &[ResolvedPart], root: &Path, boundary: &str, form: Form) -> RequestBody {
     let mut body = RequestBody::default();
     for part in parts {
         let mut head = format!(
             "--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"",
-            disposition_value(part.name.as_str())
+            disposition_value(form(&part.name))
         );
-        let content_type = part.content_type.map(|t| header_value(t.as_str()));
-        match part.content {
+        let content_type = part.content_type.as_ref().map(|t| header_value(form(t)));
+        match &part.content {
             ResolvedPartContent::Text(value) => {
                 if let Some(content_type) = content_type {
                     head.push_str("\r\nContent-Type: ");
@@ -305,10 +357,10 @@ fn multipart(parts: Vec<ResolvedPart>, root: &Path, boundary: &str) -> RequestBo
                 }
                 head.push_str("\r\n\r\n");
                 body.push_bytes(head.as_bytes());
-                body.push_bytes(value.as_str().as_bytes());
+                body.push_bytes(form(value).as_bytes());
             }
             ResolvedPartContent::File(path) => {
-                let path = path.as_str();
+                let path = form(path);
                 let file_name = path.rsplit(['/', '\\']).next().unwrap_or(path);
                 head.push_str("; filename=\"");
                 head.push_str(&disposition_value(file_name));
@@ -1126,12 +1178,62 @@ mod tests {
                 ("Content-Type", "application/json"),
             ])
         );
-        assert!(prepared.redaction.body);
+        assert_eq!(prepared.shown_body().as_bytes(), Some(&b"***"[..]));
+        let secrets: Vec<_> = prepared
+            .redaction
+            .secrets
+            .iter()
+            .map(Sensitive::expose)
+            .collect();
+        assert_eq!(
+            secrets,
+            [
+                "s3cr3t-path",
+                "s3cr3t-q",
+                "s3cr3t-key",
+                "{\"pw\": \"s3cr3t-pw\"}",
+                "s3cr3t-password",
+                "YWRhOnMzY3IzdC1wYXNzd29yZA==",
+            ]
+        );
         for shown in [format!("{prepared:?}"), format!("{prepared:#?}")] {
             assert!(!shown.contains("s3cr3t"), "{shown}");
             assert!(!shown.contains("YWRh"), "{shown}");
             assert!(shown.contains("Basic ***"), "{shown}");
         }
+    }
+
+    #[test]
+    fn shown_bodies_keep_their_encoding() {
+        let mut secret = text("id ");
+        secret.push_text(&Text::secret("s3cr3t"));
+        let shown = |body: ResolvedBody| encode_body(&body, Path::new("root"), BOUNDARY, true).0;
+        assert_eq!(
+            shown(ResolvedBody::Form(vec![
+                (text("a b"), secret.clone()),
+                (text("c"), text("d")),
+            ])),
+            RequestBody::bytes("a%20b=id%20***&c=d")
+        );
+        let part = |name, content| ResolvedPart {
+            name: text(name),
+            content,
+            content_type: None,
+        };
+        let body = shown(ResolvedBody::Multipart(vec![
+            part("t", ResolvedPartContent::Text(secret.clone())),
+            part("f", ResolvedPartContent::File(secret)),
+        ]));
+        assert_eq!(
+            body.files().collect::<Vec<_>>(),
+            [Path::new("root").join("id ***")]
+        );
+        let BodyChunk::Bytes(head) = &body.chunks()[0] else {
+            panic!("{body:?}");
+        };
+        let head = std::str::from_utf8(head).unwrap();
+        assert!(head.contains("\r\n\r\nid ***\r\n"), "{head}");
+        assert!(head.contains("filename=\"id ***\""), "{head}");
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::fmt;
 
 use super::template::{Piece, parse};
 use super::{Binding, Scope, SecretError, SecretKey, SecretStore, Source};
-use crate::model::{ApiKeyLocation, Auth, Body, Method, Param, PartContent, Request};
+use crate::model::{ApiKeyLocation, Auth, Body, Method, Param, PartContent, Request, Sensitive};
 
 /// How deep variables may use other variables: `a = "{{b}}"` is one level.
 /// Deeper nesting is an error rather than a stack overflow.
@@ -30,6 +30,9 @@ pub struct Text {
     value: String,
     /// `Some` exactly when the text holds a secret.
     shown: Option<String>,
+    /// The secrets in the text: the value of each secret variable, and the
+    /// whole text of a credential field. No repeats, none empty.
+    secrets: Vec<Sensitive>,
 }
 
 /// What a secret, or a whole credential field, is shown as.
@@ -40,15 +43,15 @@ impl Text {
         Text {
             value: value.into(),
             shown: None,
+            secrets: Vec::new(),
         }
     }
 
     /// Text that is all secret: a secret's value, or a credential field.
     pub fn secret(value: impl Into<String>) -> Self {
-        Text {
-            value: value.into(),
-            shown: Some(HIDDEN.to_owned()),
-        }
+        let mut text = Text::plain(value);
+        text.hide();
+        text
     }
 
     /// The text, for building the request; never for logs or history.
@@ -72,6 +75,12 @@ impl Text {
         self.shown.as_deref().unwrap_or(&self.value)
     }
 
+    /// The secret values in the text, for finding them where a server
+    /// repeats them.
+    pub fn secrets(&self) -> &[Sensitive] {
+        &self.secrets
+    }
+
     /// Appends text that is not secret.
     pub fn push_str(&mut self, text: &str) {
         self.value.push_str(text);
@@ -89,11 +98,21 @@ impl Text {
             shown.push_str(other.shown());
         }
         self.value.push_str(&other.value);
+        for secret in &other.secrets {
+            self.add_secret(secret.clone());
+        }
     }
 
     /// Makes the whole text secret: a credential field.
     fn hide(&mut self) {
         self.shown = Some(HIDDEN.to_owned());
+        self.add_secret(Sensitive::new(self.value.clone()));
+    }
+
+    fn add_secret(&mut self, secret: Sensitive) {
+        if !secret.expose().is_empty() && !self.secrets.contains(&secret) {
+            self.secrets.push(secret);
+        }
     }
 }
 
