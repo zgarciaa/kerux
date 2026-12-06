@@ -40,6 +40,17 @@ toml_edit = { version = "0.25", default-features = false, features = ["parse", "
 # Reads collection files into the model through serde (kerux-storage).
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
 
+# Secrets in the OS keychain (kerux-storage). keyring 4 is a sample app;
+# libraries use keyring-core (its mock store tests the rest) and one store
+# per platform: the Windows Credential Manager, the macOS keychain
+# (security-framework, already in the tree) and the Secret Service over
+# zbus on async-io (both already in the tree through GPUI) with RustCrypto:
+# no OpenSSL, no libdbus. Approved 2026-12-05.
+keyring-core = "1.1"
+windows-native-keyring-store = "1.1"
+apple-native-keyring-store = { version = "1", default-features = false, features = ["keychain"] }
+zbus-secret-service-keyring-store = { version = "1", default-features = false, features = ["rt-async-io-crypto-rust"] }
+
 # HTTP client (kerux-http). rustls only, no OpenSSL; the crypto provider is
 # ring, already in the tree through GPUI, instead of reqwest's default
 # aws-lc-rs. Certificates are checked against the OS store

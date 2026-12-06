@@ -405,10 +405,20 @@ admin_password = { secret = true, env = "CI_ADMIN_PASSWORD" }
 - The file holds the declaration only; the value is in the OS keychain,
   keyed by the collection `id`, the environment (empty for a collection
   secret) and the variable name.
+  The keychain entry's service is `kerux` and its user is
+  `<id>/<environment>/<name>`, where `<environment>` is the environment's
+  file stem: `0b6f6a3e-…-3c8d2e1f4a50/ci/api_token`, or
+  `0b6f6a3e-…-3c8d2e1f4a50//api_key` for a collection secret. The keychain
+  is the Windows Credential Manager, the macOS login keychain, or the
+  Secret Service (GNOME Keyring, KWallet) on Linux.
 - Resolution ([Q11](open-questions.md#q11)): keychain → the environment
   variable named in `env`, or `KERUX_SECRET_<NAME>` without it (`<NAME>` is
   the variable name in uppercase with every character other than `A`–`Z`
   and `0`–`9` replaced by `_`) → an error that names the reference.
+  A keychain that cannot be read (a CI runner has none) moves on to the
+  environment variable, and the error says why it failed when the variable
+  is not set either. An empty environment variable counts as not set: CI
+  systems give an empty value for a secret they do not have.
 - Secret values never appear in collection files, logs or history (history
   stores `***`).
 

@@ -12,6 +12,17 @@ kerux-core.workspace = true
 serde.workspace = true
 toml.workspace = true
 toml_edit.workspace = true
+keyring-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-native-keyring-store.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store.workspace = true
+
+# The Secret Service is the keychain of the other Unix desktops.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+zbus-secret-service-keyring-store.workspace = true
 
 [dev-dependencies]
 # The generated collection of `perf-bench --scenario load-collection`.
