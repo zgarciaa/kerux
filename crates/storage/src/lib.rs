@@ -12,15 +12,18 @@
 //! a one-line diff; they are atomic, and refuse to overwrite a file that
 //! changed since it was loaded. [`Permanent`] deletes for good.
 //!
-//! [`OsKeychain`] keeps secret values in the OS keychain.
+//! [`OsKeychain`] keeps secret values in the OS keychain. [`SqliteHistory`]
+//! keeps what was sent, in the user's data folder ([`history_path`]).
 
 mod atomic;
 mod edit;
 mod folder;
+mod history;
 mod keychain;
 mod render;
 mod write;
 
 pub use folder::FolderStorage;
+pub use history::{SqliteHistory, history_path};
 pub use keychain::{OsKeychain, SERVICE as KEYCHAIN_SERVICE, entry_user};
 pub use write::Permanent;
