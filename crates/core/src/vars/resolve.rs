@@ -23,26 +23,31 @@ pub enum OnUnresolved {
 }
 
 /// A resolved string. If any part of it came from a secret, `Debug` and
-/// `Display` print `***`.
+/// `Display` print `***`, and [`Text::shown`] is the text with each secret
+/// part as `***`: what logs and the history may show.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Text {
     value: String,
-    secret: bool,
+    /// `Some` exactly when the text holds a secret.
+    shown: Option<String>,
 }
+
+/// What a secret, or a whole credential field, is shown as.
+pub const HIDDEN: &str = "***";
 
 impl Text {
     pub fn plain(value: impl Into<String>) -> Self {
         Text {
             value: value.into(),
-            secret: false,
+            shown: None,
         }
     }
 
-    /// Text that holds a secret, or a credential field.
+    /// Text that is all secret: a secret's value, or a credential field.
     pub fn secret(value: impl Into<String>) -> Self {
         Text {
             value: value.into(),
-            secret: true,
+            shown: Some(HIDDEN.to_owned()),
         }
     }
 
@@ -57,14 +62,45 @@ impl Text {
 
     /// Whether the text holds a secret value or is a credential field.
     pub fn is_secret(&self) -> bool {
-        self.secret
+        self.shown.is_some()
+    }
+
+    /// The text with each secret part as `***`: `Key ***` for `Key
+    /// {{api_key}}`, `***` for a credential field. The text itself when it
+    /// holds no secret.
+    pub fn shown(&self) -> &str {
+        self.shown.as_deref().unwrap_or(&self.value)
+    }
+
+    /// Appends text that is not secret.
+    pub fn push_str(&mut self, text: &str) {
+        self.value.push_str(text);
+        if let Some(shown) = &mut self.shown {
+            shown.push_str(text);
+        }
+    }
+
+    /// Appends `other`, whose secret parts stay hidden in the shown text.
+    pub fn push_text(&mut self, other: &Text) {
+        if other.is_secret() && self.shown.is_none() {
+            self.shown = Some(self.value.clone());
+        }
+        if let Some(shown) = &mut self.shown {
+            shown.push_str(other.shown());
+        }
+        self.value.push_str(&other.value);
+    }
+
+    /// Makes the whole text secret: a credential field.
+    fn hide(&mut self) {
+        self.shown = Some(HIDDEN.to_owned());
     }
 }
 
 impl fmt::Debug for Text {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.secret {
-            f.write_str("***")
+        if self.is_secret() {
+            f.write_str(HIDDEN)
         } else {
             fmt::Debug::fmt(&self.value, f)
         }
@@ -73,8 +109,8 @@ impl fmt::Debug for Text {
 
 impl fmt::Display for Text {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.secret {
-            f.write_str("***")
+        if self.is_secret() {
+            f.write_str(HIDDEN)
         } else {
             f.write_str(&self.value)
         }
@@ -187,8 +223,8 @@ pub struct ResolvedRequest {
     pub query: Vec<(Text, Text)>,
     pub headers: Vec<(Text, Text)>,
     pub body: Option<ResolvedBody>,
-    /// The request's own auth; inheritance is applied when the request is
-    /// prepared ([`Resolver::auth`] resolves a folder's or the collection's).
+    /// The auth that is sent: the request's own, or the one it inherits
+    /// ([`Scope::inherited_auth`]).
     pub auth: ResolvedAuth,
 }
 
@@ -224,11 +260,11 @@ pub enum ResolvedPartContent {
     File(Text),
 }
 
-/// [`Auth`], resolved. Credentials (token, password, key value) are always
+/// [`Auth`], resolved, with inheritance applied: `inherit` has become the
+/// auth it inherits. Credentials (token, password, key value) are always
 /// [`Text::secret`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResolvedAuth {
-    Inherit,
     None,
     Bearer {
         token: Text,
@@ -281,20 +317,17 @@ impl<'s, 'a> Resolver<'s, 'a> {
         let mut out = Text::plain(String::with_capacity(template.len()));
         for (_, piece) in parse(template) {
             match piece {
-                Piece::Text(text) => out.value.push_str(text),
+                Piece::Text(text) => out.push_str(text),
                 Piece::Variable(name) => match self.variable(name)? {
-                    Some(value) => {
-                        out.value.push_str(&value.value);
-                        out.secret |= value.secret;
-                    }
+                    Some(value) => out.push_text(&value),
                     None => {
                         let used_in = self.missing.entry(name.to_owned()).or_default();
                         if !used_in.contains(&field) {
                             used_in.push(field.clone());
                         }
-                        out.value.push_str("{{");
-                        out.value.push_str(name);
-                        out.value.push_str("}}");
+                        out.push_str("{{");
+                        out.push_str(name);
+                        out.push_str("}}");
                     }
                 },
             }
@@ -349,7 +382,7 @@ impl<'s, 'a> Resolver<'s, 'a> {
     /// A credential field: always secret.
     fn credential(&mut self, template: &str, field: Field) -> Result<Text, ResolveError> {
         let mut text = self.text(template, field)?;
-        text.secret = true;
+        text.hide();
         Ok(text)
     }
 
@@ -436,10 +469,18 @@ impl<'s, 'a> Resolver<'s, 'a> {
         })
     }
 
+    /// `auth` resolved; `inherit` is the scope's
+    /// [inherited auth](Scope::inherited_auth), whose variables are resolved
+    /// in this (the request's) scope.
     pub fn auth(&mut self, auth: &Auth) -> Result<ResolvedAuth, ResolveError> {
+        let auth = match auth {
+            Auth::Inherit => self.scope.inherited_auth().1,
+            own => own,
+        };
         Ok(match auth {
-            Auth::Inherit => ResolvedAuth::Inherit,
-            Auth::None => ResolvedAuth::None,
+            // An inherited auth never inherits; `None` covers a collection
+            // built in memory with `inherit`.
+            Auth::Inherit | Auth::None => ResolvedAuth::None,
             Auth::Bearer { token } => ResolvedAuth::Bearer {
                 token: self.credential(token.expose(), Field::Auth("token"))?,
             },

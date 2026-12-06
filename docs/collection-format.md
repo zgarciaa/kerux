@@ -332,6 +332,14 @@ A missing file is an error naming it when the request is sent.
 | `basic` | `username`, `password` | `Authorization: Basic <base64(username:password)>` |
 | `api_key` | `name`, `value`, `in` (`"header"` or `"query"`) | A header or a query param |
 
+- An inherited auth's variables are resolved in the request's scope, with
+  the request's precedence, as if the request had set that auth itself.
+- A header written by hand with the auth's header name (`Authorization`,
+  or an API key's `name`; any case) is sent instead of the auth's header
+  ([Q29](open-questions.md#q29)). An API key in the query is appended after
+  the query params, even if one has the same name.
+- `basic` encodes `username:password` as UTF-8 (RFC 7617).
+
 Values are strings that may hold variables. A token, password or key is
 never written as a literal by Kerux: it writes a variable that is a
 [secret](#variables-and-secrets) (`token = "{{api_token}}"`). A literal

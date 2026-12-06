@@ -242,3 +242,13 @@ into each state of the checklist (theme, scale, screen) and captures the
 window through the OS: `PrintWindow` / Windows.Graphics.Capture on Windows,
 `grim` on WSLg Wayland and `xwd` on X11. Output goes to `target/screenshots/`
 for review; macOS stays a manual checklist until a Mac is available.
+
+### Q29
+
+**A header set by hand next to an auth.** Spec v1 does not say what is sent
+when a request sets an `Authorization` header (or a header named like its
+API key) and also has, or inherits, an auth. *Answered 2026-12-05 (Phase 1
+milestone 9):* the header written by hand is sent and the auth adds none,
+whatever the case of the name, as a `Content-Type` header overrides a
+body's default. An API key in the query is always appended: repeated query
+params are valid.

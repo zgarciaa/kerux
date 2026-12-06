@@ -19,11 +19,11 @@ use std::fmt;
 use std::path::Path;
 
 use crate::model::{
-    Collection, CollectionId, Request, SecretRef, Variable, VariableDecls, Variables,
+    Auth, Collection, CollectionId, Request, SecretRef, Variable, VariableDecls, Variables,
 };
 
 pub use resolve::{
-    Field, MAX_DEPTH, Missing, OnUnresolved, ResolveError, ResolvedAuth, ResolvedBody,
+    Field, HIDDEN, MAX_DEPTH, Missing, OnUnresolved, ResolveError, ResolvedAuth, ResolvedBody,
     ResolvedPart, ResolvedPartContent, ResolvedRequest, Resolver, Text, resolve_request,
 };
 pub use secrets::{NoSecrets, SecretError, SecretKey, SecretStore, env_var_name};
@@ -87,7 +87,12 @@ struct Layer<'a> {
     table: Table<'a>,
 }
 
-/// The variables a request sees, highest precedence first.
+/// What an auth that the collection file sets to `inherit` (only possible
+/// in memory: loading rejects it) stands for.
+static NO_AUTH: Auth = Auth::None;
+
+/// The variables a request sees, highest precedence first, and the auth it
+/// inherits.
 #[derive(Clone, Debug)]
 pub struct Scope<'a> {
     collection: &'a Collection,
@@ -95,6 +100,8 @@ pub struct Scope<'a> {
     environment: Option<&'a str>,
     cli: &'a Variables,
     layers: Vec<Layer<'a>>,
+    /// What `inherit` means here, and where it is set: never `inherit`.
+    inherited_auth: (Source, &'a Auth),
 }
 
 impl<'a> Scope<'a> {
@@ -123,6 +130,7 @@ impl<'a> Scope<'a> {
             environment,
             cli,
             layers: Vec::new(),
+            inherited_auth: collection_auth(collection),
         };
         scope.layers = scope.chain(&[], None);
         Ok(scope)
@@ -131,21 +139,34 @@ impl<'a> Scope<'a> {
     /// This run's scope narrowed to the request at `path` (as in
     /// [`Collection::request`]), with the request it found: the request's
     /// and its folders' variables are added between `--var` and the
-    /// environment.
+    /// environment, and the auth it inherits is its innermost folder's that
+    /// does not inherit, or the collection's.
     pub fn for_request(&self, path: &str) -> Option<(Scope<'a>, &'a Request)> {
         let (folders, request) = self.collection.request_with_folders(path)?;
         let mut prefix = String::new();
         let mut tables = Vec::with_capacity(folders.len());
+        let mut inherited_auth = collection_auth(self.collection);
         for folder in folders {
             prefix.push_str(&folder.dir_name);
             prefix.push('/');
             tables.push((prefix.clone(), &folder.file.variables));
+            if folder.file.auth != Auth::Inherit {
+                inherited_auth = (Source::Folder(prefix.clone()), &folder.file.auth);
+            }
         }
         let scope = Scope {
             layers: self.chain(&tables, Some(&request.variables)),
+            inherited_auth,
             ..self.clone()
         };
         Some((scope, request))
+    }
+
+    /// The auth a request set to `inherit` sends, and where it is set: a
+    /// folder ([`Source::Folder`]) or the collection. Never
+    /// [`Auth::Inherit`]. Its variables are resolved in the request's scope.
+    pub fn inherited_auth(&self) -> (&Source, &'a Auth) {
+        (&self.inherited_auth.0, self.inherited_auth.1)
     }
 
     /// The layers, highest first. `folders` is outermost first.
@@ -209,6 +230,15 @@ impl<'a> Scope<'a> {
     pub fn environment(&self) -> Option<&'a str> {
         self.environment
     }
+}
+
+/// The collection's auth, where `inherit` (only possible in memory) is none.
+fn collection_auth(collection: &Collection) -> (Source, &Auth) {
+    let auth = match &collection.file.auth {
+        Auth::Inherit => &NO_AUTH,
+        auth => auth,
+    };
+    (Source::Collection, auth)
 }
 
 /// The environment asked for is not in the collection.

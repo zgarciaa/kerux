@@ -417,7 +417,8 @@ fn auth_fields_are_resolved_and_credentials_are_secret() {
     let run = Scope::new(&c, None, &scope_vars).unwrap();
     let mut resolver = Resolver::new(&run, &NoSecrets, OnUnresolved::Error);
     let cases = [
-        (Auth::Inherit, ResolvedAuth::Inherit),
+        // The collection's auth: none.
+        (Auth::Inherit, ResolvedAuth::None),
         (Auth::None, ResolvedAuth::None),
         (
             Auth::Bearer {
@@ -717,4 +718,165 @@ fn secrets_resolve_through_the_store_and_never_leak() {
         assert!(!shown.contains("s3cr3t"), "{shown}");
         assert!(shown.contains("nope"), "{shown}");
     }
+}
+
+/// The two folders around [`PATH`], outer first.
+fn folder_files(c: &mut Collection) -> (&mut FolderFile, &mut FolderFile) {
+    let Item::Folder(outer) = &mut c.items[0] else {
+        unreachable!()
+    };
+    let Item::Folder(inner) = &mut outer.items[0] else {
+        unreachable!()
+    };
+    (&mut outer.file, &mut inner.file)
+}
+
+/// The request at [`PATH`].
+fn request_at_path(c: &mut Collection) -> &mut Request {
+    let Item::Folder(outer) = &mut c.items[0] else {
+        unreachable!()
+    };
+    let Item::Folder(inner) = &mut outer.items[0] else {
+        unreachable!()
+    };
+    let Item::Request(entry) = &mut inner.items[0] else {
+        unreachable!()
+    };
+    &mut entry.request
+}
+
+fn bearer(token: &str) -> Auth {
+    Auth::Bearer {
+        token: Sensitive::new(token),
+    }
+}
+
+#[test]
+fn auth_is_inherited_from_the_nearest_folder_that_sets_one() {
+    let mut c = collection(
+        decls([("tok", "collection-token"), ("who", "collection")]),
+        VariableDecls::default(),
+        plain([("who", "outer")]),
+        Variables::default(),
+        request("x", plain([("who", "request")])),
+    );
+    c.file.auth = bearer("{{tok}}");
+    let cli = Variables::default();
+    let inherited = |c: &Collection| {
+        let run = Scope::new(c, Some("ci"), &cli).unwrap();
+        let (scope, _) = run.for_request(PATH).unwrap();
+        let (source, auth) = scope.inherited_auth();
+        (source.clone(), auth.clone())
+    };
+    let auth_of = |c: &Collection| {
+        resolve(c, &cli, &NoSecrets, OnUnresolved::Error)
+            .unwrap()
+            .auth
+    };
+
+    // Every folder inherits: the collection's.
+    assert_eq!(inherited(&c), (Source::Collection, bearer("{{tok}}")));
+    assert_eq!(
+        auth_of(&c),
+        ResolvedAuth::Bearer {
+            token: Text::secret("collection-token")
+        }
+    );
+
+    // The outer folder sets one, the inner inherits: the outer's, with the
+    // variables resolved in the request's scope.
+    let basic = Auth::Basic {
+        username: "{{who}}".into(),
+        password: Sensitive::new("pw"),
+    };
+    folder_files(&mut c).0.auth = basic.clone();
+    assert_eq!(inherited(&c), (Source::Folder("outer/".into()), basic));
+    assert_eq!(
+        auth_of(&c),
+        ResolvedAuth::Basic {
+            username: Text::plain("request"),
+            password: Text::secret("pw"),
+        }
+    );
+
+    // The inner folder's `none` stops inheritance.
+    folder_files(&mut c).1.auth = Auth::None;
+    assert_eq!(
+        inherited(&c),
+        (Source::Folder("outer/inner/".into()), Auth::None)
+    );
+    assert_eq!(auth_of(&c), ResolvedAuth::None);
+
+    // A request's own auth is its own; `none` sends none.
+    folder_files(&mut c).1.auth = Auth::Inherit;
+    request_at_path(&mut c).auth = Auth::None;
+    assert_eq!(auth_of(&c), ResolvedAuth::None);
+    request_at_path(&mut c).auth = bearer("own");
+    assert_eq!(
+        auth_of(&c),
+        ResolvedAuth::Bearer {
+            token: Text::secret("own")
+        }
+    );
+
+    // The run's scope (no request) inherits the collection's; a collection
+    // set to `inherit` in memory means none.
+    let run = Scope::new(&c, None, &cli).unwrap();
+    assert_eq!(run.inherited_auth().1, &bearer("{{tok}}"));
+    c.file.auth = Auth::Inherit;
+    let run = Scope::new(&c, None, &cli).unwrap();
+    assert_eq!(run.inherited_auth(), (&Source::Collection, &Auth::None));
+}
+
+#[test]
+fn shown_text_hides_each_secret_part() {
+    let c = collection(
+        [
+            ("api_key", Variable::Secret(SecretRef::default())),
+            ("host", Variable::Value("h".into())),
+        ]
+        .into_iter()
+        .collect(),
+        VariableDecls::default(),
+        plain([("auth", "Key {{api_key}}")]),
+        Variables::default(),
+        request("x", Variables::default()),
+    );
+    let cli = Variables::default();
+    let secrets = MapSecrets::default().with(None, "api_key", "s3cr3t-key");
+    let run = Scope::new(&c, None, &cli).unwrap();
+    let (scope, _) = run.for_request(PATH).unwrap();
+    let mut resolver = Resolver::new(&scope, &secrets, OnUnresolved::Keep);
+    let text = |resolver: &mut Resolver<'_, '_>, template: &str| {
+        let text = resolver.text(template, Field::Url).unwrap();
+        (text.as_str().to_owned(), text.shown().to_owned())
+    };
+    let cases = [
+        ("http://{{host}}/", "http://h/", "http://h/"),
+        ("{{api_key}}", "s3cr3t-key", "***"),
+        ("x={{auth}}&y", "x=Key s3cr3t-key&y", "x=Key ***&y"),
+        (
+            "{{api_key}}/{{host}}/{{nope}}",
+            "s3cr3t-key/h/{{nope}}",
+            "***/h/{{nope}}",
+        ),
+    ];
+    for (template, value, shown) in cases {
+        assert_eq!(
+            text(&mut resolver, template),
+            (value.to_owned(), shown.to_owned())
+        );
+    }
+    // A credential field is hidden whole, even when written as a literal.
+    let auth = resolver
+        .auth(&Auth::Basic {
+            username: "{{host}}".into(),
+            password: Sensitive::new("literal-{{host}}"),
+        })
+        .unwrap();
+    let ResolvedAuth::Basic { username, password } = auth else {
+        unreachable!()
+    };
+    assert_eq!((username.shown(), password.shown()), ("h", "***"));
+    assert_eq!(password.as_str(), "literal-h");
 }

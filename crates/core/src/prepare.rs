@@ -9,8 +9,10 @@
 //! `url` is kept as written. Bodies are encoded here too
 //! ([spec](../../../docs/collection-format.md#body)), with their default
 //! `Content-Type`; files are named by path, resolved against the collection
-//! folder, and read by the client while it sends them. Auth is Phase 1
-//! milestone 9: until then a prepared request has none.
+//! folder, and read by the client while it sends them. Auth is applied here
+//! too ([spec](../../../docs/collection-format.md#auth)), inheritance already
+//! resolved, and each value that holds a secret gets its shown form
+//! (`Bearer ***`) in the request's [`Redaction`].
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -18,19 +20,24 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::http::{BodyChunk, PreparedRequest, RequestBody, SendOptions};
-use crate::model::Request;
+use crate::http::{BodyChunk, PreparedRequest, Redaction, RequestBody, SendOptions};
+use crate::model::{ApiKeyLocation, Request};
 use crate::vars::{
-    OnUnresolved, ResolveError, ResolvedBody, ResolvedPart, ResolvedPartContent, ResolvedRequest,
-    Scope, SecretStore, resolve_request,
+    HIDDEN, OnUnresolved, ResolveError, ResolvedAuth, ResolvedBody, ResolvedPart,
+    ResolvedPartContent, ResolvedRequest, Scope, SecretStore, Text, resolve_request,
 };
 
 /// The request to send: method, URL with the enabled query params appended
-/// and encoded, the enabled headers in file order, and the body encoded,
-/// with its default `Content-Type` appended to the headers unless they set
-/// one. Disabled params, headers, fields and parts are already left out of
-/// `resolved`. Body file paths are resolved against `root`, the collection
-/// folder.
+/// and encoded, the enabled headers in file order, the auth, and the body
+/// encoded, with its default `Content-Type` appended to the headers unless
+/// they set one. Disabled params, headers, fields and parts are already left
+/// out of `resolved`. Body file paths are resolved against `root`, the
+/// collection folder.
+///
+/// Auth ([spec](../../../docs/collection-format.md#auth)): its header goes
+/// after the request's headers, unless they set one with that name (any
+/// case), which is sent instead; an API key in the query goes after the
+/// query params.
 pub fn prepare(resolved: ResolvedRequest, root: &Path, options: SendOptions) -> PreparedRequest {
     prepare_with_boundary(resolved, root, options, &new_boundary())
 }
@@ -43,21 +50,78 @@ fn prepare_with_boundary(
     options: SendOptions,
     boundary: &str,
 ) -> PreparedRequest {
-    let url = url_with_query(
-        resolved.url.as_str(),
-        resolved
-            .query
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str())),
-    );
-    let mut headers: Vec<(String, String)> = resolved
-        .headers
-        .into_iter()
-        .map(|(name, value)| (name.into_string(), value.into_string()))
-        .collect();
+    let mut redaction = Redaction::default();
+    let mut query = resolved.query;
+    let mut headers: Vec<(String, String)> = Vec::with_capacity(resolved.headers.len() + 2);
+    for (name, value) in resolved.headers {
+        if value.is_secret() {
+            redaction
+                .headers
+                .push((headers.len(), value.shown().to_owned()));
+        }
+        headers.push((name.into_string(), value.into_string()));
+    }
+
+    let auth_header = match resolved.auth {
+        ResolvedAuth::None => None,
+        ResolvedAuth::Bearer { token } => Some((
+            "Authorization".to_owned(),
+            format!("Bearer {}", token.as_str()),
+            format!("Bearer {HIDDEN}"),
+        )),
+        ResolvedAuth::Basic { username, password } => {
+            let credentials = format!("{}:{}", username.as_str(), password.as_str());
+            Some((
+                "Authorization".to_owned(),
+                format!("Basic {}", base64(credentials.as_bytes())),
+                format!("Basic {HIDDEN}"),
+            ))
+        }
+        ResolvedAuth::ApiKey {
+            name,
+            value,
+            location: ApiKeyLocation::Header,
+        } => {
+            let shown = value.shown().to_owned();
+            Some((name.into_string(), value.into_string(), shown))
+        }
+        ResolvedAuth::ApiKey {
+            name,
+            value,
+            location: ApiKeyLocation::Query,
+        } => {
+            query.push((name, value));
+            None
+        }
+    };
+    if let Some((name, value, shown)) = auth_header {
+        let set = headers.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name));
+        if !set {
+            redaction.headers.push((headers.len(), shown));
+            headers.push((name, value));
+        }
+    }
+
+    let pairs = |shown: bool| {
+        query.iter().map(move |(name, value)| {
+            if shown {
+                (name.shown(), value.shown())
+            } else {
+                (name.as_str(), value.as_str())
+            }
+        })
+    };
+    let url = url_with_query(resolved.url.as_str(), pairs(false));
+    if resolved.url.is_secret() || query.iter().any(|(n, v)| n.is_secret() || v.is_secret()) {
+        // `***` stays readable rather than `%2A%2A%2A`.
+        let shown = url_with_query(resolved.url.shown(), pairs(true));
+        redaction.url = Some(shown.replace("%2A%2A%2A", HIDDEN));
+    }
+
     let body = match resolved.body {
         None => RequestBody::default(),
         Some(body) => {
+            redaction.body = body_is_secret(&body);
             let (body, content_type) = encode_body(body, root, boundary);
             set_content_type(&mut headers, content_type, boundary);
             body
@@ -69,7 +133,49 @@ fn prepare_with_boundary(
         headers,
         body,
         options,
+        redaction,
     }
+}
+
+/// Whether any text of `body` holds a secret.
+fn body_is_secret(body: &ResolvedBody) -> bool {
+    let secret = |text: &Option<Text>| text.as_ref().is_some_and(Text::is_secret);
+    match body {
+        ResolvedBody::Json(content) | ResolvedBody::Xml(content) => content.is_secret(),
+        ResolvedBody::Text {
+            content,
+            content_type,
+        } => content.is_secret() || secret(content_type),
+        ResolvedBody::Form(fields) => fields.iter().any(|(n, v)| n.is_secret() || v.is_secret()),
+        ResolvedBody::Multipart(parts) => parts.iter().any(|part| {
+            let content = match &part.content {
+                ResolvedPartContent::Text(text) | ResolvedPartContent::File(text) => text,
+            };
+            part.name.is_secret() || content.is_secret() || secret(&part.content_type)
+        }),
+        ResolvedBody::File { path, content_type } => path.is_secret() || secret(content_type),
+    }
+}
+
+/// Standard base64 (RFC 4648 §4) with `=` padding: what Basic auth sends
+/// (RFC 7617), the credentials taken as UTF-8.
+pub fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for group in bytes.chunks(3) {
+        let n = group
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, &b)| n | (u32::from(b) << (16 - 8 * i)));
+        for i in 0..4 {
+            if i <= group.len() {
+                out.push(char::from(ALPHABET[((n >> (18 - 6 * i)) & 0x3F) as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
 }
 
 /// Resolves `request` in `scope` and prepares it: what a run does for each
@@ -322,7 +428,7 @@ mod tests {
         Auth, Collection, CollectionFile, CollectionId, Item, Method, Param, RequestEntry,
         Revision, SPEC_VERSION, VariableDecls, Variables,
     };
-    use crate::vars::{NoSecrets, ResolvedAuth, Text};
+    use crate::vars::NoSecrets;
 
     fn encoded(text: &str) -> String {
         let mut out = String::new();
@@ -459,6 +565,7 @@ mod tests {
                 ],
                 body: RequestBody::default(),
                 options,
+                redaction: Redaction::default(),
             }
         );
     }
@@ -485,7 +592,7 @@ mod tests {
             query: Vec::new(),
             headers: headers.iter().map(|(n, v)| (text(n), text(v))).collect(),
             body: Some(body),
-            auth: ResolvedAuth::Inherit,
+            auth: ResolvedAuth::None,
         };
         prepare_with_boundary(
             resolved,
@@ -601,7 +708,7 @@ mod tests {
                 query: Vec::new(),
                 headers: Vec::new(),
                 body: None,
-                auth: ResolvedAuth::Inherit,
+                auth: ResolvedAuth::None,
             },
             Path::new("root"),
             SendOptions::default(),
@@ -817,5 +924,253 @@ mod tests {
             prepared.body,
             RequestBody::file(Path::new("test").join("files/a.bin"))
         );
+    }
+
+    #[test]
+    fn base64_follows_rfc_4648() {
+        let cases = [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+            // RFC 7617's example.
+            ("Aladdin:open sesame", "QWxhZGRpbjpvcGVuIHNlc2FtZQ=="),
+            // UTF-8, and bytes that use `+` and `/`.
+            ("José:ñ", "Sm9zw6k6w7E="),
+            ("\u{fb}\u{ff}", "w7vDvw=="),
+        ];
+        for (text, want) in cases {
+            assert_eq!(base64(text.as_bytes()), want, "{text:?}");
+        }
+        assert_eq!(base64(&[0xfb, 0xff, 0xbf]), "+/+/");
+    }
+
+    /// A `GET` with `auth`, `headers` and `query`, prepared.
+    fn with_auth(
+        auth: ResolvedAuth,
+        headers: &[(&str, Text)],
+        query: &[(&str, Text)],
+    ) -> PreparedRequest {
+        let resolved = ResolvedRequest {
+            method: Method::try_from("GET".to_owned()).unwrap(),
+            url: text("http://h/p"),
+            query: query.iter().map(|(n, v)| (text(n), v.clone())).collect(),
+            headers: headers.iter().map(|(n, v)| (text(n), v.clone())).collect(),
+            body: None,
+            auth,
+        };
+        prepare_with_boundary(
+            resolved,
+            Path::new("root"),
+            SendOptions::default(),
+            BOUNDARY,
+        )
+    }
+
+    fn pairs<'p>(pairs: impl Iterator<Item = (&'p str, &'p str)>) -> Vec<(String, String)> {
+        pairs.map(|(n, v)| (n.to_owned(), v.to_owned())).collect()
+    }
+
+    fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn auth_goes_in_its_header_or_the_query() {
+        let accept = [("Accept", text("*/*"))];
+        let bearer = with_auth(
+            ResolvedAuth::Bearer {
+                token: Text::secret("s3cr3t-token"),
+            },
+            &accept,
+            &[],
+        );
+        assert_eq!(
+            bearer.headers,
+            owned(&[("Accept", "*/*"), ("Authorization", "Bearer s3cr3t-token")])
+        );
+        assert_eq!(
+            pairs(bearer.shown_headers()),
+            owned(&[("Accept", "*/*"), ("Authorization", "Bearer ***")])
+        );
+        assert_eq!(bearer.url, "http://h/p");
+        assert_eq!(bearer.redaction.url, None);
+
+        let basic = with_auth(
+            ResolvedAuth::Basic {
+                username: text("Aladdin"),
+                password: Text::secret("open sesame"),
+            },
+            &[],
+            &[],
+        );
+        assert_eq!(
+            basic.headers,
+            owned(&[("Authorization", "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==")])
+        );
+        assert_eq!(
+            pairs(basic.shown_headers()),
+            owned(&[("Authorization", "Basic ***")])
+        );
+
+        let header = with_auth(
+            ResolvedAuth::ApiKey {
+                name: text("X-Api-Key"),
+                value: Text::secret("s3cr3t-key"),
+                location: ApiKeyLocation::Header,
+            },
+            &accept,
+            &[],
+        );
+        assert_eq!(
+            header.headers,
+            owned(&[("Accept", "*/*"), ("X-Api-Key", "s3cr3t-key")])
+        );
+        assert_eq!(header.redaction.headers, [(1, "***".to_owned())]);
+        assert!(header.is_secret_header(1));
+        assert!(!header.is_secret_header(0));
+
+        let query = with_auth(
+            ResolvedAuth::ApiKey {
+                name: text("api key"),
+                value: Text::secret("s3cr3t key"),
+                location: ApiKeyLocation::Query,
+            },
+            &accept,
+            &[("q", text("a b"))],
+        );
+        assert_eq!(query.url, "http://h/p?q=a%20b&api%20key=s3cr3t%20key");
+        assert_eq!(query.shown_url(), "http://h/p?q=a%20b&api%20key=***");
+        assert_eq!(query.headers, owned(&[("Accept", "*/*")]));
+        assert!(query.redaction.headers.is_empty());
+
+        let none = with_auth(ResolvedAuth::None, &accept, &[]);
+        assert_eq!(none.headers, owned(&[("Accept", "*/*")]));
+        assert_eq!(none.redaction, Redaction::default());
+    }
+
+    #[test]
+    fn a_header_set_by_hand_wins_over_the_auth() {
+        let bearer = ResolvedAuth::Bearer {
+            token: Text::secret("s3cr3t-token"),
+        };
+        let prepared = with_auth(bearer, &[("authorization", text("Digest abc"))], &[]);
+        assert_eq!(prepared.headers, owned(&[("authorization", "Digest abc")]));
+        assert!(prepared.redaction.headers.is_empty());
+
+        let key = ResolvedAuth::ApiKey {
+            name: text("X-Api-Key"),
+            value: Text::secret("s3cr3t-key"),
+            location: ApiKeyLocation::Header,
+        };
+        let prepared = with_auth(key, &[("x-api-key", Text::secret("mine"))], &[]);
+        assert_eq!(prepared.headers, owned(&[("x-api-key", "mine")]));
+        assert_eq!(prepared.redaction.headers, [(0, "***".to_owned())]);
+
+        // In the query a repeated name is valid: the key is appended.
+        let key = ResolvedAuth::ApiKey {
+            name: text("key"),
+            value: Text::secret("s3cr3t-key"),
+            location: ApiKeyLocation::Query,
+        };
+        let prepared = with_auth(key, &[], &[("key", text("mine"))]);
+        assert_eq!(prepared.url, "http://h/p?key=mine&key=s3cr3t-key");
+        assert_eq!(prepared.shown_url(), "http://h/p?key=mine&key=***");
+    }
+
+    #[test]
+    fn secret_variables_are_hidden_where_they_are_used() {
+        let mut key = Text::plain("Key ");
+        key.push_text(&Text::secret("s3cr3t-key"));
+        let mut url = Text::plain("http://h/");
+        url.push_text(&Text::secret("s3cr3t-path"));
+        let resolved = ResolvedRequest {
+            method: Method::try_from("POST".to_owned()).unwrap(),
+            url,
+            query: vec![(text("token"), Text::secret("s3cr3t-q"))],
+            headers: vec![(text("Accept"), text("*/*")), (text("X-Key"), key)],
+            body: Some(ResolvedBody::Json(Text::secret("{\"pw\": \"s3cr3t-pw\"}"))),
+            auth: ResolvedAuth::Basic {
+                username: text("ada"),
+                password: Text::secret("s3cr3t-password"),
+            },
+        };
+        let prepared = prepare_with_boundary(
+            resolved,
+            Path::new("root"),
+            SendOptions::default(),
+            BOUNDARY,
+        );
+        assert_eq!(prepared.url, "http://h/s3cr3t-path?token=s3cr3t-q");
+        assert_eq!(prepared.shown_url(), "http://h/***?token=***");
+        assert_eq!(
+            pairs(prepared.shown_headers()),
+            owned(&[
+                ("Accept", "*/*"),
+                ("X-Key", "Key ***"),
+                ("Authorization", "Basic ***"),
+                ("Content-Type", "application/json"),
+            ])
+        );
+        assert!(prepared.redaction.body);
+        for shown in [format!("{prepared:?}"), format!("{prepared:#?}")] {
+            assert!(!shown.contains("s3cr3t"), "{shown}");
+            assert!(!shown.contains("YWRh"), "{shown}");
+            assert!(shown.contains("Basic ***"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn an_inherited_auth_is_prepared() {
+        let mut request = Request {
+            name: "Me".into(),
+            description: None,
+            method: Method::try_from("GET".to_owned()).unwrap(),
+            url: "http://h/me".into(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            variables: [("token", "s3cr3t-{{who}}")].into_iter().collect(),
+            auth: Auth::Inherit,
+            body: None,
+            asserts: Vec::new(),
+        };
+        let variables = [("who", crate::model::Variable::Value("ada".into()))]
+            .into_iter()
+            .collect();
+        let mut collection = collection(request.clone(), variables);
+        collection.file.auth = Auth::Bearer {
+            token: crate::model::Sensitive::new("{{token}}"),
+        };
+        let cli = Variables::default();
+        let prepared = |collection: &Collection| {
+            let run = Scope::new(collection, None, &cli).unwrap();
+            let (scope, request) = run.for_request("r.toml").unwrap();
+            prepare_request(
+                &scope,
+                request,
+                &NoSecrets,
+                OnUnresolved::Error,
+                SendOptions::default(),
+            )
+            .unwrap()
+        };
+        // The collection's auth, with the request's variables.
+        assert_eq!(
+            prepared(&collection).headers,
+            owned(&[("Authorization", "Bearer s3cr3t-ada")])
+        );
+        // `none` sends none.
+        request.auth = Auth::None;
+        let Item::Request(entry) = &mut collection.items[0] else {
+            unreachable!()
+        };
+        entry.request = request;
+        assert!(prepared(&collection).headers.is_empty());
     }
 }
