@@ -6,8 +6,10 @@
 mod common;
 
 use std::net::SocketAddr;
+use std::time::SystemTime;
 
-use common::{BASIC, KEY, LITERAL, TOKEN, block_on, collection, prepared, request_mut};
+use common::{BASIC, KEY, LITERAL, PATHS, TOKEN, block_on, collection, prepared, request_mut};
+use kerux_core::history::Entry;
 use kerux_core::model::{Collection, Param};
 use kerux_core::{HttpClient, PreparedRequest};
 use kerux_http::{Flavor, HttpEngine};
@@ -60,6 +62,29 @@ fn each_auth_type_reaches_the_server() {
         assert_eq!(received(&echo, "authorization"), authorization, "{path}");
         assert_eq!(received(&echo, "x-api-key"), key, "{path}");
         assert_eq!(echo["uri"], uri, "{path}");
+    }
+}
+
+/// `/echo` sends back the headers and the URI it got: the history entry
+/// (Phase 1, milestone 12) keeps that response without the credentials.
+#[test]
+fn a_history_entry_hides_the_credentials_the_server_repeats() {
+    let addr = server::spawn(0).unwrap();
+    let engine = HttpEngine::start(Flavor::default()).unwrap();
+    let collection = collection(addr);
+    for path in PATHS {
+        let request = prepared(&collection, path);
+        let result = block_on(engine.send(request.clone()));
+        let entry = Entry::new(&request, &result, SystemTime::now());
+        let shown = format!("{:?}", entry.request);
+        let body = String::from_utf8(entry.result.unwrap().body).unwrap();
+        for credential in [TOKEN, KEY, LITERAL, BASIC] {
+            assert!(!shown.contains(credential), "{shown}");
+            assert!(!body.contains(credential), "{body}");
+        }
+        let public = path == "public.toml";
+        assert_eq!(body.contains("***"), !public, "{body}");
+        assert_eq!(shown.contains("***"), !public, "{shown}");
     }
 }
 
