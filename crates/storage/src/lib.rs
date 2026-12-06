@@ -11,12 +11,16 @@
 //! it, so comments and the user's layout survive and a one-value change is
 //! a one-line diff; they are atomic, and refuse to overwrite a file that
 //! changed since it was loaded. [`Permanent`] deletes for good.
+//!
+//! [`OsKeychain`] keeps secret values in the OS keychain.
 
 mod atomic;
 mod edit;
 mod folder;
+mod keychain;
 mod render;
 mod write;
 
 pub use folder::FolderStorage;
+pub use keychain::{OsKeychain, SERVICE as KEYCHAIN_SERVICE, entry_user};
 pub use write::Permanent;
