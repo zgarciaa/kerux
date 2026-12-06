@@ -43,7 +43,7 @@ Out of scope: the GUI (Phase 2); JS scripts, OAuth2 and client certificates
 | 7 | [Methods, params and headers](m07-http-requests.md) | M | http | | Done 2026-12-04 |
 | 8 | [Request bodies](m08-http-bodies.md) | M | http | | Done 2026-12-04 |
 | 9 | [Basic, Bearer and API key auth](m09-http-auth.md) | S | http, core | ✓ | Done 2026-12-05 |
-| 10 | [Response model](m10-response.md) | M | core, http | | Proposed |
+| 10 | [Response model](m10-response.md) | M | core, http | | Done 2026-12-05 |
 | 11 | [Secrets in the keychain](m11-secrets.md) | M | storage, core | | Proposed |
 | 12 | [History in SQLite](m12-history.md) | M | storage | | Proposed |
 | 13 | [Declarative asserts](m13-asserts.md) | M | core | ✓ | Proposed |

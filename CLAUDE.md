@@ -60,8 +60,16 @@ resolves `inherit` (`Scope::inherited_auth`), `prepare` applies Basic,
 Bearer and API key (a header set by hand wins, Q29); `vars::Text::shown`
 and `PreparedRequest::redaction` give every secret as `***` (`Bearer ***`)
 for logs and history; `kerux-http` emits `tracing` `debug` events with
-the shown forms and drops secret headers on cross-origin redirects. Next:
-Phase 1 milestone 10 (response model); Phase 2 after Phase 1's exit.
+the shown forms and drops secret headers on cross-origin redirects.
+Milestone 10 (response model) done 2026-12-05: `Response` has reason,
+cookies, sizes (headers, wire, decoded) and timings (first byte, total);
+`kerux-http` decodes gzip, deflate and br as the body arrives (flate2,
+brotli-decompressor), the 100 MiB cap on decoded bytes; `HttpError` is
+`{ url (shown), kind }` with DNS, connect, TLS and decode kinds;
+`kerux_core::cookie` parses `Set-Cookie` and keeps a per-collection
+`CookieJar` (`SendOptions::cookies`); `bench-server` has `/respond`. Next:
+Phase 1 milestone 11 (secrets in the keychain); Phase 2 after Phase 1's
+exit.
 
 ## Hard rules
 
@@ -121,7 +129,7 @@ cargo run -p kerux-gui                       # [P0 m3]
 cargo xtask perf-bench                       # [P0 m4] idle RSS vs budget
 cargo xtask perf-bench --scenario startup    # [P0 m4] 20 launches, median / max
 cargo xtask perf-bench --scenario size       # [P0 m4] release binary size
-cargo xtask bench-server --port 8787         # [P0 m4] local server: /hang, /json/<bytes>, /echo, /sink, /redirect/<n>, /redirect-to
+cargo xtask bench-server --port 8787         # [P0 m4] local server: /hang, /json/<bytes>, /echo, /sink, /redirect/<n>, /redirect-to, /respond
 cargo xtask perf-bench --scenario cancel     # [P0 m5]
 cargo xtask perf-bench --scenario large-json # [P0 m6] 10 MB JSON
 cargo xtask perf-bench --scenario cli-overhead   # [P1 m2] vs curl
