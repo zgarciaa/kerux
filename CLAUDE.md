@@ -55,8 +55,13 @@ proxy (`server::spawn_proxy`). Milestone 8 (request bodies) done
 bytes and file chunks (paths resolved against `Scope::root`), the engine
 checks files first (`HttpError::BodyFile`) and streams them with a
 `Content-Length` (100 MiB: peak RSS +2–4 MiB); `bench-server` has `/sink`
-and `/echo`'s `body_hex`. Next: Phase 1 milestone 9 (Basic, Bearer and API
-key auth); Phase 2 after Phase 1's exit.
+and `/echo`'s `body_hex`. Milestone 9 (auth) done 2026-12-05: `Scope`
+resolves `inherit` (`Scope::inherited_auth`), `prepare` applies Basic,
+Bearer and API key (a header set by hand wins, Q29); `vars::Text::shown`
+and `PreparedRequest::redaction` give every secret as `***` (`Bearer ***`)
+for logs and history; `kerux-http` emits `tracing` `debug` events with
+the shown forms and drops secret headers on cross-origin redirects. Next:
+Phase 1 milestone 10 (response model); Phase 2 after Phase 1's exit.
 
 ## Hard rules
 
