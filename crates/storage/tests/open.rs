@@ -122,7 +122,7 @@ admin/ Admin
     let environments: Vec<(&str, &str)> = collection
         .environments
         .iter()
-        .map(|(stem, env)| (stem.as_str(), env.name.as_str()))
+        .map(|(stem, env)| (stem.as_str(), env.file.name.as_str()))
         .collect();
     assert_eq!(environments, [("ci", "CI"), ("local", "Local")]);
     assert!(collection.errors().is_empty(), "{:?}", errors(&collection));

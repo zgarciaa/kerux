@@ -1,5 +1,6 @@
 //! Commands that change a collection: save, create, rename, move, reorder
-//! and delete requests and folders (Phase 1, milestone 6). Each one writes
+//! and delete requests and folders (Phase 1, milestone 6), save
+//! environments, and set secrets (milestone 11). Each one writes
 //! through a [`Storage`] and keeps the in-memory [`Collection`] in step with
 //! the disk, so the GUI and the CLI share one implementation of the spec's
 //! rules: file names from the slug rule, `order` lists
@@ -30,13 +31,15 @@ use std::fmt;
 use std::path::Path;
 
 use crate::model::{
-    COLLECTION_FILE, Collection, CollectionFile, EntryKind, FOLDER_FILE, Folder, FolderFile, Item,
-    Request, RequestEntry, Revision,
+    COLLECTION_FILE, Collection, CollectionFile, ENVIRONMENTS_DIR, EntryKind, Environment,
+    FOLDER_FILE, Folder, FolderFile, Item, Request, RequestEntry, Revision, SecretRef, Sensitive,
+    Variable, VariableDecls, is_valid_name,
 };
 use crate::slug::{candidates, same_name, slug};
 use crate::storage::{
     Expect, FileRef, Storage, Trash, WriteError, arrange, request_warnings, resolve,
 };
+use crate::vars::{Keychain, SecretKey};
 
 /// The extension of request files.
 const REQUEST_EXT: &str = ".toml";
@@ -74,6 +77,10 @@ pub enum CommandError {
     Exists { path: String },
     /// The file system refused.
     Io { path: String, message: String },
+    /// `name` is not a variable name.
+    InvalidName { name: String },
+    /// The keychain refused; nothing was written.
+    Keychain { message: String },
 }
 
 impl fmt::Display for CommandError {
@@ -95,6 +102,11 @@ impl fmt::Display for CommandError {
             CommandError::Conflict { path } => WriteError::Conflict { path: path.clone() }.fmt(f),
             CommandError::Exists { path } => write!(f, "{path}: no free name found"),
             CommandError::Io { path, message } => write!(f, "{path}: {message}"),
+            CommandError::InvalidName { name } => write!(
+                f,
+                "`{name}` is not a variable name: names match [A-Za-z_][A-Za-z0-9_.-]*"
+            ),
+            CommandError::Keychain { message } => write!(f, "keychain: {message}"),
         }
     }
 }
@@ -187,6 +199,131 @@ impl<'a> Commands<'a> {
         let mut parent = parent(collection, "")?;
         parent.rearrange();
         self.write_meta(&root, "", &mut parent)
+    }
+
+    /// Saves the environment file `environments/<stem>.toml`, which must be
+    /// loaded.
+    pub fn save_environment(
+        &self,
+        collection: &mut Collection,
+        stem: &str,
+        file: Environment,
+    ) -> Result<(), CommandError> {
+        let path = environment_path(stem);
+        let entry = collection
+            .environments
+            .get_mut(stem)
+            .ok_or_else(|| CommandError::NotFound { path: path.clone() })?;
+        if entry.file == file {
+            return Ok(());
+        }
+        entry.revision = self.storage.write(
+            &collection.root,
+            &path,
+            FileRef::Environment(&file),
+            Expect::Unchanged(entry.revision),
+        )?;
+        entry.file = file;
+        Ok(())
+    }
+
+    /// Keeps `value` as the secret `name` of `environment` (`None`: of the
+    /// collection file, shared by every environment): the value goes to
+    /// `keychain` and the file gets the declaration `name = { secret = true
+    /// }` in place of a plain value, if it had one. A secret already
+    /// declared keeps its declaration (and its `env`), and its file is not
+    /// written.
+    ///
+    /// The keychain comes first: when it refuses, no file is written. A
+    /// plain value that this replaces is gone from the file, but not from
+    /// the Git history: the secret should be changed.
+    pub fn set_secret(
+        &self,
+        collection: &mut Collection,
+        environment: Option<&str>,
+        name: &str,
+        value: &Sensitive,
+        keychain: &dyn Keychain,
+    ) -> Result<(), CommandError> {
+        let declared = self.declarations(collection, environment, name)?;
+        let key = SecretKey {
+            collection: &collection.file.id,
+            environment,
+            name,
+        };
+        keychain
+            .set(&key, value)
+            .map_err(|err| CommandError::Keychain {
+                message: err.to_string(),
+            })?;
+        if matches!(declared.get(name), Some(Variable::Secret(_))) {
+            return Ok(());
+        }
+        let mut variables = declared.clone();
+        variables.insert(name, Variable::Secret(SecretRef::default()));
+        match environment {
+            None => {
+                let file = CollectionFile {
+                    variables,
+                    ..collection.file.clone()
+                };
+                self.save_collection(collection, file)
+            }
+            Some(stem) => {
+                let file = Environment {
+                    variables,
+                    ..collection.environments[stem].file.clone()
+                };
+                self.save_environment(collection, stem, file)
+            }
+        }
+    }
+
+    /// Removes the value of the secret `name` of `environment` (`None`: of
+    /// the collection) from `keychain`. The declaration stays in the file,
+    /// so the value can still come from an environment variable. Returns
+    /// whether the keychain had a value.
+    pub fn forget_secret(
+        &self,
+        collection: &Collection,
+        environment: Option<&str>,
+        name: &str,
+        keychain: &dyn Keychain,
+    ) -> Result<bool, CommandError> {
+        self.declarations(collection, environment, name)?;
+        let key = SecretKey {
+            collection: &collection.file.id,
+            environment,
+            name,
+        };
+        keychain.delete(&key).map_err(|err| CommandError::Keychain {
+            message: err.to_string(),
+        })
+    }
+
+    /// The variables of `environment` (`None`: of the collection file),
+    /// after checking that `name` is a variable name.
+    fn declarations<'c>(
+        &self,
+        collection: &'c Collection,
+        environment: Option<&str>,
+        name: &str,
+    ) -> Result<&'c VariableDecls, CommandError> {
+        if !is_valid_name(name) {
+            return Err(CommandError::InvalidName {
+                name: name.to_owned(),
+            });
+        }
+        match environment {
+            None => Ok(&collection.file.variables),
+            Some(stem) => collection
+                .environments
+                .get(stem)
+                .map(|entry| &entry.file.variables)
+                .ok_or_else(|| CommandError::NotFound {
+                    path: environment_path(stem),
+                }),
+        }
     }
 
     /// Creates a request file in the folder at `dir` (`""`: the top level),
@@ -826,6 +963,11 @@ fn loaded_files(item: &Item, path: &str, out: &mut Vec<(String, Expect)>) {
             }
         }
     }
+}
+
+/// `environments/<stem>.toml`.
+fn environment_path(stem: &str) -> String {
+    format!("{ENVIRONMENTS_DIR}/{stem}.toml")
 }
 
 /// Recomputes the warnings of the request at `path` after it was written.

@@ -107,6 +107,14 @@ pub struct Environment {
     pub variables: VariableDecls,
 }
 
+/// An environment file and its parsed contents.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnvironmentEntry {
+    pub file: Environment,
+    /// The file as it was loaded or last written.
+    pub revision: Revision,
+}
+
 /// The collection's `id`: a lowercase, hyphenated UUID, written once when
 /// the collection is created. It keys the collection's secrets in the
 /// keychain. Only the form is checked, not the UUID version.
@@ -158,7 +166,7 @@ pub struct Collection {
     /// The top level, in display order.
     pub items: Vec<Item>,
     /// By file stem (`ci` for `environments/ci.toml`).
-    pub environments: BTreeMap<String, Environment>,
+    pub environments: BTreeMap<String, EnvironmentEntry>,
     /// Environment files that did not load, by file stem. They are not in
     /// `environments`, so they cannot be selected.
     pub broken_environments: BTreeMap<String, FileError>,
@@ -435,9 +443,12 @@ mod tests {
             ],
             environments: BTreeMap::from([(
                 "ci".to_owned(),
-                Environment {
-                    name: "CI".into(),
-                    variables: secret,
+                EnvironmentEntry {
+                    file: Environment {
+                        name: "CI".into(),
+                        variables: secret,
+                    },
+                    revision: Revision::of(b""),
                 },
             )]),
             broken_environments: BTreeMap::new(),

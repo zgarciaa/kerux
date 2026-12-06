@@ -26,7 +26,12 @@ pub use resolve::{
     Field, HIDDEN, MAX_DEPTH, Missing, OnUnresolved, ResolveError, ResolvedAuth, ResolvedBody,
     ResolvedPart, ResolvedPartContent, ResolvedRequest, Resolver, Text, resolve_request,
 };
-pub use secrets::{NoSecrets, SecretError, SecretKey, SecretStore, env_var_name};
+#[cfg(test)]
+pub(crate) use secrets::MemoryKeychain;
+pub use secrets::{
+    Keychain, KeychainError, NoSecrets, SecretChain, SecretError, SecretKey, SecretStore,
+    env_var_name,
+};
 pub use template::{Piece, parse};
 
 /// Where a variable is defined.
@@ -194,7 +199,7 @@ impl<'a> Scope<'a> {
         if let Some(stem) = self.environment {
             layers.push(Layer {
                 source: Source::Environment(stem.to_owned()),
-                table: Table::Decls(&self.collection.environments[stem].variables),
+                table: Table::Decls(&self.collection.environments[stem].file.variables),
             });
         }
         layers.push(Layer {

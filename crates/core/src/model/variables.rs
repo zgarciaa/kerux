@@ -59,6 +59,12 @@ impl VariableDecls {
         self.0.get(name)
     }
 
+    /// Sets `name`, which must be a [valid name](is_valid_name), and
+    /// returns what it was.
+    pub fn insert(&mut self, name: impl Into<String>, variable: Variable) -> Option<Variable> {
+        self.0.insert(name.into(), variable)
+    }
+
     /// In name order.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Variable)> {
         self.0.iter().map(|(k, v)| (k.as_str(), v))

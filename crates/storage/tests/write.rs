@@ -76,7 +76,7 @@ fn files(collection: &Collection) -> Vec<(String, FileRef<'_>)> {
     for (stem, environment) in &collection.environments {
         out.push((
             format!("environments/{stem}.toml"),
-            FileRef::Environment(environment),
+            FileRef::Environment(&environment.file),
         ));
     }
     out
@@ -199,7 +199,13 @@ fn the_canonical_layout_reads_back_as_the_same_model() {
     assert_eq!(written.file, collection.file);
     assert_eq!(written.items.len(), collection.items.len());
     assert_eq!(written.requests(), collection.requests());
-    assert_eq!(written.environments, collection.environments);
+    let files = |c: &Collection| {
+        c.environments
+            .iter()
+            .map(|(stem, entry)| (stem.clone(), entry.file.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(files(&written), files(&collection));
     assert!(written.warnings.is_empty(), "{:?}", written.warnings);
 
     // Files that hold no comment and no hand-written layout are already
@@ -366,7 +372,7 @@ fn saved_environments_keep_their_comments() {
     let collection = open(&dir);
     let path = "environments/ci.toml";
     let before = read(&dir, path);
-    let ci: &Environment = &collection.environments["ci"];
+    let ci: &Environment = &collection.environments["ci"].file;
     let mut ci = ci.clone();
     ci.variables = ci
         .variables

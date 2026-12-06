@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::model::{
-    ApiKeyLocation, Auth, Body, CollectionFile, Environment, Folder, FolderFile, Item, Method,
-    Param, Part, PartContent, RequestEntry, Revision, SPEC_VERSION, Sensitive,
+    ApiKeyLocation, Auth, Body, CollectionFile, Environment, EnvironmentEntry, Folder, FolderFile,
+    Item, Method, Param, Part, PartContent, RequestEntry, Revision, SPEC_VERSION, Sensitive,
 };
 
 const ID: &str = "0b6f6a3e-5d2c-4f1e-9a7b-3c8d2e1f4a50";
@@ -86,16 +86,22 @@ fn collection(
         environments: BTreeMap::from([
             (
                 "ci".to_owned(),
-                Environment {
-                    name: "CI".into(),
-                    variables: environment,
+                EnvironmentEntry {
+                    file: Environment {
+                        name: "CI".into(),
+                        variables: environment,
+                    },
+                    revision: Revision::of(b""),
                 },
             ),
             (
                 "local".to_owned(),
-                Environment {
-                    name: "Local".into(),
-                    variables: VariableDecls::default(),
+                EnvironmentEntry {
+                    file: Environment {
+                        name: "Local".into(),
+                        variables: VariableDecls::default(),
+                    },
+                    revision: Revision::of(b""),
                 },
             ),
         ]),
