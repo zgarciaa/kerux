@@ -56,6 +56,12 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 http-body = "1"
 bytes = { version = "1", default-features = false, features = ["std"] }
 
+# kerux-http: one `debug` event per request and response, with secrets shown
+# as `***`. Already in the tree through hyper-util and GPUI, same version: no
+# new package (approved 2026-12-05). No subscriber ships yet; the CLI adds
+# one when it logs.
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+
 # xtask only: `bench-server`, the local HTTP server of perf-bench and of the
 # tests that need one (dev-only, never in a shipped binary).
 # `client`: its local proxy forwards requests (no new package).
