@@ -17,7 +17,10 @@ use std::time::Duration;
 /// encoded into `url`, the body encoded with its `Content-Type`, auth
 /// applied. [`crate::prepare`] builds it from a
 /// request file; the CLI and the GUI never build one by hand.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+///
+/// `Debug` prints the [shown](PreparedRequest::shown_url) URL and headers,
+/// and `***` for a body that holds a secret, so it is safe to log.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct PreparedRequest {
     /// Any HTTP method token (`GET`, `POST`, or a custom one).
     pub method: String,
@@ -27,6 +30,74 @@ pub struct PreparedRequest {
     pub headers: Vec<(String, String)>,
     pub body: RequestBody,
     pub options: SendOptions,
+    /// What logs, errors and the history show in place of the values that
+    /// hold a secret. Empty when none does.
+    pub redaction: Redaction,
+}
+
+/// The parts of a [`PreparedRequest`] that hold a secret (a credential, or
+/// a secret variable), as they may be shown.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Redaction {
+    /// `url` with each secret as `***` (an API key in the query:
+    /// `?api_key=***`); `None` when the URL holds none.
+    pub url: Option<String>,
+    /// The headers that hold a secret, by index into `headers`, each with the
+    /// value shown: `Bearer ***`, `Basic ***`, `***`, or the value with each
+    /// secret as `***`. In index order. They are not sent to another origin
+    /// on a redirect.
+    pub headers: Vec<(usize, String)>,
+    /// The body holds a secret. A body is not shown redacted: whoever shows
+    /// one (the history) leaves it out.
+    pub body: bool,
+}
+
+impl PreparedRequest {
+    /// The URL as logs and the history show it: each secret as `***`.
+    pub fn shown_url(&self) -> &str {
+        self.redaction.url.as_deref().unwrap_or(&self.url)
+    }
+
+    /// The headers as logs and the history show them, in order.
+    pub fn shown_headers(&self) -> impl Iterator<Item = (&str, &str)> {
+        let mut hidden = self.redaction.headers.iter().peekable();
+        self.headers
+            .iter()
+            .enumerate()
+            .map(
+                move |(i, (name, value))| match hidden.next_if(|(at, _)| *at == i) {
+                    Some((_, shown)) => (name.as_str(), shown.as_str()),
+                    None => (name.as_str(), value.as_str()),
+                },
+            )
+    }
+
+    /// Whether the header at `index` holds a secret.
+    pub fn is_secret_header(&self, index: usize) -> bool {
+        self.redaction.headers.iter().any(|(at, _)| *at == index)
+    }
+}
+
+impl fmt::Debug for PreparedRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        struct Hidden;
+        impl fmt::Debug for Hidden {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(crate::vars::HIDDEN)
+            }
+        }
+        let headers: Vec<_> = self.shown_headers().collect();
+        let mut out = f.debug_struct("PreparedRequest");
+        out.field("method", &self.method)
+            .field("url", &self.shown_url())
+            .field("headers", &headers);
+        if self.redaction.body {
+            out.field("body", &Hidden);
+        } else {
+            out.field("body", &self.body);
+        }
+        out.field("options", &self.options).finish()
+    }
 }
 
 /// The bytes of a request body, in order: bytes encoded by
