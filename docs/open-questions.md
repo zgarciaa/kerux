@@ -25,14 +25,6 @@ exchange (redirects and the body included), and redirects followed up to
 setting in the file waits for spec v2 and for users asking. Blocks: nothing
 (milestone 7 is built on this answer; changing the defaults is one line).
 
-### Q30
-
-**Does `kerux run` write to the history?** Phase 1 milestone 12 says every
-request sent is recorded, but a CLI run of a large collection would push
-the user's own requests out of a 1,000-entry history, and a CI runner has no
-use for one. *Proposed (2026-12-06):* no; only the GUI records. Blocks:
-Phase 1 milestone 14.
-
 ## Answered
 
 ### Q1
@@ -260,6 +252,14 @@ milestone 9):* the header written by hand is sent and the auth adds none,
 whatever the case of the name, as a `Content-Type` header overrides a
 body's default. An API key in the query is always appended: repeated query
 params are valid.
+
+### Q30
+
+**Does `kerux run` write to the history?** Phase 1 milestone 12 says every
+request sent is recorded, but a CLI run of a large collection would push
+the user's own requests out of a 1,000-entry history, and a CI runner has no
+use for one. *Answered 2026-12-07 (Phase 1 milestone 14):* no; only the GUI
+records.
 
 ### Q31
 
