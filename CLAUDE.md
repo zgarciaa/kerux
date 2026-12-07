@@ -24,7 +24,7 @@ index in `core::view::json`, virtualized viewer; `large-json` within budget
 on Windows, RSS over on WSLg (its idle baseline already is). Milestone 7
 (collection format) done 2026-12-03: **TOML**, spec v1 in
 `docs/collection-format.md`, ADR 0001, `examples/basic/`. `script`
-and `import` are still empty skeletons. Milestone 8 (Gate 1) done 2026-12-03: **GPUI stays**
+is still an empty skeleton. Milestone 8 (Gate 1) done 2026-12-03: **GPUI stays**
 (`gpui-kit =0.12.0`); the idle budget line checks private memory, not RSS
 (16.2 MiB on Windows; WSLg over, lavapipe); CI green on Windows, Ubuntu
 and macOS. Phase 1 milestone 2 (measurement first) done 2026-12-03:
@@ -95,7 +95,13 @@ stdout; one `<failure>` per request with all its failed asserts, requests
 left out by `--bail` are `<skipped>`; the tests check it with `xmllint`
 against Jenkins's `junit-10.xsd` (skipped where `xmllint` is missing,
 required on the Linux and macOS CI).
-Next: Phase 1 milestone 16 (import cURL); Phase 2 after Phase 1's exit.
+Milestone 16 (import cURL) done 2026-12-07: `kerux_import::curl::parse`
+gives a `Request` and warnings; own parser for bash (`$'…'`) and `cmd`, no
+new dependency; `{{name}}` stays a variable, the auth is never `inherit`,
+credentials stay as text in memory, whatever saves them moves them to
+secrets first (Q32);
+`tests/against_curl.rs` compares with curl itself.
+Next: Phase 1 milestone 17 (export to cURL); Phase 2 after Phase 1's exit.
 
 ## Hard rules
 

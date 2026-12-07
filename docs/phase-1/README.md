@@ -49,7 +49,7 @@ Out of scope: the GUI (Phase 2); JS scripts, OAuth2 and client certificates
 | 13 | [Declarative asserts](m13-asserts.md) | M | core | ✓ | Done 2026-12-07 |
 | 14 | [CLI `run`](m14-cli-run.md) | M | cli | ✓ | Done 2026-12-07 |
 | 15 | [CLI JUnit report](m15-cli-junit.md) | S | cli | ✓ | Done 2026-12-07 |
-| 16 | [Import cURL](m16-import-curl.md) | M | import | ✓ | Proposed |
+| 16 | [Import cURL](m16-import-curl.md) | M | import | ✓ | Done 2026-12-07 |
 | 17 | [Export to cURL](m17-export-curl.md) | S | import | ✓ | Proposed |
 | 18 | [Import Postman v2.1](m18-import-postman.md) | M | import | ✓ | Proposed |
 | 19 | [Exit round](m19-exit.md) | S | — | | Proposed |
