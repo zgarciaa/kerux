@@ -243,6 +243,12 @@ fn each_request_gives_its_events_in_order() {
     tree.items.push(request("e.toml", "{{nope}}/200"));
     let variables = Variables::default();
     let run = Run::new(&tree, &variables, RunOptions::default()).unwrap();
+    let listed: Vec<(&str, &str)> = run
+        .requests()
+        .map(|(path, request)| (path, request.name.as_str()))
+        .collect();
+    assert_eq!(listed.len(), run.len());
+    assert_eq!(listed[1], ("users/b.toml", "B"));
     let mut events = Vec::new();
     now(run.execute(&Client::default(), &NoSecrets, |event| {
         events.push(match event {
