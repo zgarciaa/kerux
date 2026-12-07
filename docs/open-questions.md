@@ -9,7 +9,7 @@ working.
 
 ## Open
 
-The next question is Q32.
+The next question is Q33.
 
 ### Q28
 
@@ -268,3 +268,16 @@ but its list left asserts out. *Answered 2026-12-07 (Phase 1 milestone 13):*
 they are replaced in every string of an assert: the header name, the
 JSONPath and the expected values. They are resolved with the rest of the
 request, so a name no scope defines is an error before anything is sent.
+
+### Q32
+
+**Credentials in an imported request.** A `curl` command or a Postman
+collection carries tokens, passwords and cookies as text, and secrets never
+touch collection files. *Answered 2026-12-07 (Phase 1
+milestone 16):* the importer returns them in the request, in memory, so
+that a pasted command can be sent at once. Whatever saves an imported
+request first moves each auth credential to a secret variable (the value to
+the keychain, `{{name}}` in the file). A `Cookie` header, or another header
+that may hold a key, cannot be told apart for certain: the user is asked.
+Phase 1 milestone 18 (the first importer that writes files) and Phase 2
+milestone 13 follow it.
