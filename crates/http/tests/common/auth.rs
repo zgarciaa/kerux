@@ -97,6 +97,7 @@ fn request(name: &str, auth: Auth) -> Request {
         variables: Variables::default(),
         auth,
         body: None,
+        scripts: Default::default(),
         asserts: Vec::new(),
     }
 }
@@ -154,6 +155,7 @@ pub fn collection(base: SocketAddr) -> Collection {
             auth: Auth::Bearer {
                 token: Sensitive::new("{{api_token}}"),
             },
+            scripts: Default::default(),
         },
         revision: Revision::of(b""),
         items: vec![

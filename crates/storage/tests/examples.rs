@@ -87,8 +87,16 @@ const COLLECTION_KEYS: &[&str] = &[
     "order",
     "variables",
     "auth",
+    "scripts",
 ];
-const FOLDER_KEYS: &[&str] = &["name", "description", "order", "variables", "auth"];
+const FOLDER_KEYS: &[&str] = &[
+    "name",
+    "description",
+    "order",
+    "variables",
+    "auth",
+    "scripts",
+];
 const REQUEST_KEYS: &[&str] = &[
     "name",
     "description",
@@ -99,6 +107,7 @@ const REQUEST_KEYS: &[&str] = &[
     "variables",
     "auth",
     "body",
+    "scripts",
     "asserts",
 ];
 const ENVIRONMENT_KEYS: &[&str] = &["name", "variables"];

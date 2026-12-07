@@ -21,6 +21,7 @@ uses every part of it; the examples below come from it.
 - [Auth](#auth)
 - [Variables and secrets](#variables-and-secrets)
 - [Environment file](#environment-file)
+- [Scripts](#scripts)
 - [Asserts](#asserts)
 - [How Kerux writes files](#how-kerux-writes-files)
 - [Versions](#versions)
@@ -156,6 +157,7 @@ When Kerux changes a folder:
 | `order` | array of strings | no | Order of the top level. |
 | `[variables]` | table | no | Collection variables and secrets. |
 | `[auth]` | table | no | Auth inherited by every folder and request; default `type = "none"`. `inherit` is not allowed here. |
+| `[scripts]` | table | no | See [Scripts](#scripts). |
 
 ```toml
 version = 1
@@ -188,6 +190,7 @@ token = "{{api_token}}"
 | `order` | array of strings | Order inside the folder. |
 | `[variables]` | table | Folder variables (no secrets). |
 | `[auth]` | table | Auth for the folder's requests and subfolders; default `type = "inherit"`. |
+| `[scripts]` | table | See [Scripts](#scripts). |
 
 ```toml
 name = "Users"
@@ -217,6 +220,7 @@ One file per request. Keys in this order:
 | `[variables]` | table | no | Request variables (no secrets). |
 | `[auth]` | table | no | See [Auth](#auth); default `type = "inherit"`. |
 | `[body]` | table | no | See [Body](#body); no `[body]`, no body. |
+| `[scripts]` | table | no | See [Scripts](#scripts). |
 | `[[asserts]]` | array of tables | no | See [Asserts](#asserts). |
 
 A **param** is an inline table `{ name = "…", value = "…" }` with an
@@ -444,6 +448,32 @@ api_token = { secret = true }
 admin_password = { secret = true, env = "CI_ADMIN_PASSWORD" }
 ```
 
+## Scripts
+
+`[scripts]` holds JavaScript, in the collection file, folder files and
+request files ([Q33](open-questions.md#q33)):
+
+| Key | Type | Meaning |
+|---|---|---|
+| `pre_request` | string | For before a request is sent. |
+| `tests` | string | For after its response arrives. |
+
+- **Kerux does not run them yet**: Phase 3 does. Until then they are kept as
+  written, and `kerux run` warns when a run has any. An import from Postman
+  puts its scripts here.
+- They are text, not templates: `{{name}}` in them is not replaced.
+- A script is a file that gets committed: it must not hold secrets.
+- They are written like a body's `content`, as a multi-line literal string.
+
+```toml
+[scripts]
+tests = '''
+pm.test("deleted", () => {
+  pm.response.to.have.status(204);
+});
+'''
+```
+
 ## Asserts
 
 `[[asserts]]` blocks at the end of the request file are checked against the
@@ -517,14 +547,14 @@ max_duration_ms = 500
 So that a one-value change is a one-line diff:
 
 - Keys in the order of the tables above; tables (`[variables]`, `[auth]`,
-  `[body]`, `[[asserts]]`) after the plain keys, in that order.
+  `[body]`, `[scripts]`, `[[asserts]]`) after the plain keys, in that order.
 - One key per line. Arrays of params, parts and `order` have one element
   per line, a trailing comma, and two spaces of indent; an empty array is
   left out.
 - Default values are left out: `enabled = true`, `type = "inherit"` in
   folders and requests, `type = "none"` in the collection, empty tables.
-- Strings are basic strings (`"…"`) on one line; `content` and multi-line
-  `description` use multi-line strings (see [Body](#body)).
+- Strings are basic strings (`"…"`) on one line; `content`, scripts and
+  multi-line `description` use multi-line strings (see [Body](#body)).
 - Saving edits the file that is on disk (format-preserving, `toml_edit`):
   comments, blank lines and the order of keys the user wrote are kept, and
   only the changed values are rewritten. A new file is written in the layout

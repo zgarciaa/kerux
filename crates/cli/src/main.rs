@@ -157,6 +157,14 @@ fn run(args: &ArgMatches) -> Result<ExitCode, String> {
     for error in collection.errors() {
         eprintln!("warning: not part of this run: {error}");
     }
+    let scripts = run.ignored_scripts();
+    if let Some(first) = scripts.first() {
+        let more = match scripts.len() {
+            1 => String::new(),
+            n => format!(" and {} more", n - 1),
+        };
+        eprintln!("warning: this version does not run scripts: {first}{more}");
+    }
 
     // Before anything is sent: a run whose report has nowhere to go is bad
     // input.

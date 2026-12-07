@@ -6,7 +6,7 @@
 //! What a [`Report`] holds is safe to print: the request's secrets are
 //! `***`, as in the [history](crate::history).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
 use std::sync::Mutex;
@@ -14,7 +14,10 @@ use std::time::{Duration, Instant};
 
 use crate::asserts::{self, TestResult};
 use crate::http::{HttpClient, HttpError, PreparedRequest, Response, SendOptions};
-use crate::model::{Collection, FileError, Item, Request, SecretRef, Sensitive, Variables};
+use crate::model::{
+    COLLECTION_FILE, Collection, FOLDER_FILE, FileError, Item, Request, SecretRef, Sensitive,
+    Variables,
+};
 use crate::prepare::prepare_request;
 use crate::redact::Secrets;
 use crate::vars::{OnUnresolved, Scope, SecretError, SecretKey, SecretStore, UnknownEnvironment};
@@ -161,6 +164,7 @@ impl Summary {
 /// needs loaded.
 #[derive(Clone, Debug)]
 pub struct Run<'a> {
+    collection: &'a Collection,
     scope: Scope<'a>,
     /// Path and request, in the order they are sent.
     requests: Vec<(String, &'a Request)>,
@@ -200,6 +204,7 @@ impl<'a> Run<'a> {
         collect(items, &prefix, &mut requests, &mut broken);
         match scope {
             Some(scope) if broken.is_empty() => Ok(Run {
+                collection,
                 scope,
                 requests,
                 options,
@@ -222,6 +227,34 @@ impl<'a> Run<'a> {
         self.requests
             .iter()
             .map(|(path, request)| (path.as_str(), *request))
+    }
+
+    /// The files whose `[scripts]` belong to this run, which does not run
+    /// them (Phase 3): the collection's, its folders' and its requests'.
+    pub fn ignored_scripts(&self) -> Vec<String> {
+        let mut files = Vec::new();
+        if !self.is_empty() && !self.collection.file.scripts.is_empty() {
+            files.push(COLLECTION_FILE.to_owned());
+        }
+        let mut seen = HashSet::new();
+        for (path, request) in &self.requests {
+            let (folders, _) = self
+                .collection
+                .request_with_folders(path)
+                .expect("the path comes from the same collection");
+            let mut dir = String::new();
+            for folder in folders {
+                dir.push_str(&folder.dir_name);
+                dir.push('/');
+                if !folder.file.scripts.is_empty() && seen.insert(dir.clone()) {
+                    files.push(format!("{dir}{FOLDER_FILE}"));
+                }
+            }
+            if !request.scripts.is_empty() {
+                files.push(path.clone());
+            }
+        }
+        files
     }
 
     /// Sends the requests one after another. Each secret is read once for

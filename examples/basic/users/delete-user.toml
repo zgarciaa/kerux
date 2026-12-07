@@ -8,6 +8,13 @@ query = [
 [auth]
 type = "none"
 
+[scripts]
+tests = '''
+pm.test("deleted", () => {
+  pm.response.to.have.status(200);
+});
+'''
+
 [[asserts]]
 status = 200
 

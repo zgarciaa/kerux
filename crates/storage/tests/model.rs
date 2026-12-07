@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use kerux_core::model::{
     ApiKeyLocation, Assert, Auth, Body, CollectionFile, Environment, FolderFile, JsonCheck, Number,
-    PartContent, Request, SPEC_VERSION, SecretRef, StatusMatch, Variable, VariableDecls,
+    PartContent, Request, SPEC_VERSION, Scripts, SecretRef, StatusMatch, Variable, VariableDecls,
 };
 use serde::de::DeserializeOwned;
 use toml::{Table, Value};
@@ -364,6 +364,19 @@ fn every_field_of_the_spec_is_used_by_examples() {
         }
     }
 
+    let used = all_keys(
+        &sub_tables(&all_files, "scripts")
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    for row in spec_rows(&spec, "Scripts") {
+        let key = key(&row[0]);
+        if !used.contains(&key) {
+            missing.push(format!("Scripts: `{key}`"));
+        }
+    }
+
     // `[[asserts]]`: each subject in each of its forms, with each check it
     // takes, and the quoted examples (`"2xx"`, `"200-299"`).
     let blocks = asserts(&requests);
@@ -476,6 +489,7 @@ fn every_toml_example_in_the_spec_deserializes() {
                     "variables" => value.try_into::<VariableDecls>().map(drop),
                     "auth" => value.try_into::<Auth>().map(drop),
                     "body" => value.try_into::<Body>().map(drop),
+                    "scripts" => value.try_into::<Scripts>().map(drop),
                     "asserts" => value.try_into::<Vec<Assert>>().map(drop),
                     other => panic!("unexpected key `{other}` in:\n{block}"),
                 })

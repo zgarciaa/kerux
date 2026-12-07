@@ -33,6 +33,7 @@ fn request(url: &str, variables: Variables) -> Request {
         variables,
         auth: Auth::Inherit,
         body: None,
+        scripts: Default::default(),
         asserts: Vec::new(),
     }
 }
@@ -76,6 +77,7 @@ fn collection(
             order: Vec::new(),
             variables: collection,
             auth: Auth::None,
+            scripts: Default::default(),
         },
         revision: Revision::of(b""),
         items: vec![folder(

@@ -57,6 +57,7 @@ fn command(
         variables: Variables::default(),
         auth: Auth::None,
         body: None,
+        scripts: Default::default(),
         asserts: Vec::new(),
     };
     change(&mut request);
@@ -70,6 +71,7 @@ fn sent(scope: &Scope<'_>, request: &Request, name: &str) -> Request {
         name: name.to_owned(),
         description: None,
         variables: Variables::default(),
+        scripts: Default::default(),
         asserts: Vec::new(),
         ..request.clone()
     };

@@ -158,6 +158,7 @@ fn request(name: &str) -> Request {
         variables: Default::default(),
         auth: Auth::Inherit,
         body: None,
+        scripts: Default::default(),
         asserts: Vec::new(),
     }
 }
@@ -216,6 +217,7 @@ fn setup() -> (Fake, Collection) {
             order: vec!["b.toml".into(), "users/".into(), "a.toml".into()],
             variables: Default::default(),
             auth: Auth::None,
+            scripts: Default::default(),
         },
         revision: rev(COLLECTION_FILE),
         items: vec![

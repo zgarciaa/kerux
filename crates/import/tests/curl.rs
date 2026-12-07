@@ -21,6 +21,7 @@ fn request(name: &str, url: &str) -> Request {
         variables: Variables::default(),
         auth: Auth::None,
         body: None,
+        scripts: Default::default(),
         asserts: Vec::new(),
     }
 }

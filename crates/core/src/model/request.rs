@@ -5,7 +5,7 @@ use std::fmt;
 
 use serde::Deserialize;
 
-use super::{Assert, Auth, Variables, check_fields};
+use super::{Assert, Auth, Scripts, Variables, check_fields};
 
 /// One request file.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -27,6 +27,8 @@ pub struct Request {
     pub auth: Auth,
     /// `None`: no body.
     pub body: Option<Body>,
+    #[serde(default)]
+    pub scripts: Scripts,
     /// Checked against the response, in order.
     #[serde(default)]
     pub asserts: Vec<Assert>,
