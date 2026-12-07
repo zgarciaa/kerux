@@ -145,6 +145,28 @@ impl CollectionId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// A new one: a random UUID (v4).
+    ///
+    /// # Panics
+    ///
+    /// When the OS gives no random bytes.
+    pub fn random() -> Self {
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes).expect("the OS gives random bytes");
+        // The version and the variant.
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        CollectionId(format!(
+            "{}-{}-{}-{}-{}",
+            &hex[..8],
+            &hex[8..12],
+            &hex[12..16],
+            &hex[16..20],
+            &hex[20..]
+        ))
+    }
 }
 
 impl TryFrom<String> for CollectionId {
@@ -613,6 +635,15 @@ mod tests {
         assert!(shown.contains("***"));
         // A secret declaration holds no value, only where to look for one.
         assert!(shown.contains("CI_TOKEN"));
+    }
+
+    #[test]
+    fn random_collection_ids_are_v4_uuids() {
+        let id = CollectionId::random();
+        assert_eq!(CollectionId::try_from(id.to_string()).unwrap(), id);
+        assert_eq!(id.as_str().as_bytes()[14], b'4');
+        assert!(b"89ab".contains(&id.as_str().as_bytes()[19]));
+        assert_ne!(CollectionId::random(), id);
     }
 
     #[test]

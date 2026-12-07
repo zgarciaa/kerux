@@ -30,6 +30,11 @@ impl Variables {
         self.0.iter().map(|(k, v)| (k.as_str(), v.as_str()))
     }
 
+    /// In name order, to change the values.
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = (&str, &mut String)> {
+        self.0.iter_mut().map(|(k, v)| (k.as_str(), v))
+    }
+
     pub fn len(&self) -> usize {
         self.0.len()
     }

@@ -12,6 +12,7 @@ pub mod cookie;
 pub mod history;
 pub mod http;
 pub mod model;
+pub mod new_collection;
 pub mod prepare;
 mod redact;
 pub mod run;
@@ -28,6 +29,7 @@ pub use http::{
     HttpErrorKind, MAX_BODY_BYTES, PreparedRequest, Redaction, Redirects, RequestBody,
     RequestHandle, Response, ResponseSize, SendOptions, Timings,
 };
+pub use new_collection::{NewCollection, NewFolder, NewItem, PossibleSecrets};
 pub use prepare::{prepare, prepare_request};
 pub use run::{Run, RunError, RunOptions};
 pub use storage::{Expect, FileRef, OpenError, Storage, Trash, WriteError};

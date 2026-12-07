@@ -1,6 +1,7 @@
 //! Commands that change a collection: save, create, rename, move, reorder
 //! and delete requests and folders (Phase 1, milestone 6), save
-//! environments, and set secrets (milestone 11). Each one writes
+//! environments, set secrets (milestone 11), and create a whole collection
+//! from an import (milestone 18). Each one writes
 //! through a [`Storage`] and keeps the in-memory [`Collection`] in step with
 //! the disk, so the GUI and the CLI share one implementation of the spec's
 //! rules: file names from the slug rule, `order` lists
@@ -27,6 +28,8 @@
 //! happened: the error says which file, and the GUI reloads the collection
 //! (Phase 2, milestone 5).
 
+mod create;
+
 use std::fmt;
 use std::path::Path;
 
@@ -40,6 +43,8 @@ use crate::storage::{
     Expect, FileRef, Storage, Trash, WriteError, arrange, request_warnings, resolve,
 };
 use crate::vars::{Keychain, SecretKey};
+
+pub use create::{Created, SecretValue};
 
 /// The extension of request files.
 const REQUEST_EXT: &str = ".toml";
@@ -81,6 +86,8 @@ pub enum CommandError {
     InvalidName { name: String },
     /// The keychain refused; nothing was written.
     Keychain { message: String },
+    /// The folder for a new collection holds something.
+    NotEmpty { path: String },
 }
 
 impl fmt::Display for CommandError {
@@ -107,6 +114,10 @@ impl fmt::Display for CommandError {
                 "`{name}` is not a variable name: names match [A-Za-z_][A-Za-z0-9_.-]*"
             ),
             CommandError::Keychain { message } => write!(f, "keychain: {message}"),
+            CommandError::NotEmpty { path } => write!(
+                f,
+                "{path}: not empty; a new collection needs a folder of its own"
+            ),
         }
     }
 }

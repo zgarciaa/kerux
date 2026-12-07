@@ -74,6 +74,10 @@ impl Storage for FolderStorage {
     fn create_dir(&self, root: &Path, path: &str) -> Result<(), WriteError> {
         write::create_dir(root, path)
     }
+
+    fn create_root(&self, root: &Path) -> Result<(), WriteError> {
+        write::create_root(root)
+    }
 }
 
 /// The collection folder: `path` itself, or the folder of `path` when it
