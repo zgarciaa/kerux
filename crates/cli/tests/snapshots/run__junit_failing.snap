@@ -1,0 +1,22 @@
+---
+source: crates/cli/tests/run.rs
+expression: "stable_xml(&xml, addr)"
+---
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="Scratch" tests="4" failures="1" errors="1" time="<time>">
+  <testsuite name="Scratch" tests="3" failures="0" errors="1" skipped="0" time="<time>">
+    <testcase classname="a" name="Ok" time="<time>"/>
+    <testcase classname="c" name="Unresolved" time="<time>">
+      <error type="request" message="unresolved variable: `page` in the URL">GET {{base_url}}/echo?page={{page}}
+unresolved variable: `page` in the URL</error>
+    </testcase>
+    <testcase classname="d" name="Ok" time="<time>"/>
+  </testsuite>
+  <testsuite name="b" tests="1" failures="1" errors="0" skipped="0" time="<time>">
+    <testcase classname="b.wrong" name="Wrong" time="<time>">
+      <failure type="assert" message="2 of 3 asserts failed">GET http://<server>/echo?key=***  200 OK
+status is one of 201, 204: expected one of 201, 204, got 200
+jsonpath $.uri equals &quot;/&quot;: expected &quot;/&quot;, got &quot;/echo?key=***&quot;</failure>
+    </testcase>
+  </testsuite>
+</testsuites>

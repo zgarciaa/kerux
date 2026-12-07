@@ -1,0 +1,22 @@
+---
+source: crates/cli/tests/run.rs
+expression: "stable_xml(&xml, addr)"
+---
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="Basic" tests="9" failures="0" errors="0" time="<time>">
+  <testsuite name="Basic" tests="1" failures="0" errors="0" skipped="0" time="<time>">
+    <testcase classname="get-items" name="Get items" time="<time>"/>
+  </testsuite>
+  <testsuite name="users" tests="4" failures="0" errors="0" skipped="0" time="<time>">
+    <testcase classname="users.create-user" name="Create user" time="<time>"/>
+    <testcase classname="users.upload-report" name="Upload report" time="<time>"/>
+    <testcase classname="users.log-in" name="Log in" time="<time>"/>
+    <testcase classname="users.delete-user" name="Delete user" time="<time>"/>
+  </testsuite>
+  <testsuite name="admin" tests="4" failures="0" errors="0" skipped="0" time="<time>">
+    <testcase classname="admin.import-items" name="Import items" time="<time>"/>
+    <testcase classname="admin.send-note" name="Send note" time="<time>"/>
+    <testcase classname="admin.update-settings" name="Update settings" time="<time>"/>
+    <testcase classname="admin.upload-archive" name="Upload archive" time="<time>"/>
+  </testsuite>
+</testsuites>

@@ -22,13 +22,15 @@ jobs:
       - name: Install GPUI system packages
         if: runner.os == 'Linux'
         # From Zed's script/linux, keeping what GPUI needs: no libssl (rustls
-        # only), libgit2, sqlite (bundled), musl or webrtc toolchain.
+        # only), libgit2, sqlite (bundled), musl or webrtc toolchain. And
+        # libxml2-utils: xmllint checks the JUnit report in kerux-cli's tests.
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential clang cmake lld pkg-config \
             libasound2-dev libfontconfig-dev libglib2.0-dev libvulkan1 \
-            libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libzstd-dev
+            libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libzstd-dev \
+            libxml2-utils
 
       - uses: dtolnay/rust-toolchain@stable
         with:
