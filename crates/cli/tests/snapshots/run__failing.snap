@@ -1,0 +1,21 @@
+---
+source: crates/cli/tests/run.rs
+expression: "stable(&out.stdout, addr)"
+---
+a.toml
+  GET http://<server>/echo  200 OK  <time>
+    pass  status is 200
+b/wrong.toml
+  GET http://<server>/echo?key=***  200 OK  <time>
+    FAIL  status is one of 201, 204: expected one of 201, 204, got 200
+    pass  jsonpath $.method equals "GET"
+    FAIL  jsonpath $.uri equals "/": expected "/", got "/echo?key=***"
+c.toml
+  GET {{base_url}}/echo?page={{page}}
+    ERROR unresolved variable: `page` in the URL
+d.toml
+  GET http://<server>/echo  200 OK  <time>
+    pass  status is 200
+
+4 requests: 2 passed, 2 failed  <time>
+5 asserts: 3 passed, 2 failed

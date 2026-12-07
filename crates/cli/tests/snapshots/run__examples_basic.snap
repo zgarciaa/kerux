@@ -1,0 +1,52 @@
+---
+source: crates/cli/tests/run.rs
+expression: "stable(&out.stdout, addr)"
+---
+get-items.toml
+  GET http://<server>/json/4096?page=2&per_page=50  200 OK  <time>
+    pass  status is 200
+    pass  header Content-Type contains "application/json"
+    pass  jsonpath $[0].id equals 0
+    pass  jsonpath $[0].tags is an array
+    pass  jsonpath $[1].id is > 0
+    pass  jsonpath $[1].id is >= 1
+    pass  jsonpath $[0].score is < 1000
+    pass  jsonpath $[0].score is <= 999.99
+    pass  duration is at most 500 ms
+users/create-user.toml
+  POST http://<server>/echo?resource=users  200 OK  <time>
+    pass  status is one of 200, 201
+    pass  jsonpath $.method equals "POST"
+    pass  jsonpath $.body contains "Ada Lovelace"
+users/upload-report.toml
+  POST http://<server>/echo  200 OK  <time>
+    pass  status is 2xx
+    pass  jsonpath $.body contains "Weekly report"
+users/log-in.toml
+  POST http://<server>/echo  200 OK  <time>
+    pass  jsonpath $.headers[?@[0] == 'authorization'][1] contains "Basic "
+users/delete-user.toml
+  DELETE http://<server>/echo?id=42  200 OK  <time>
+    pass  status is 200
+    pass  jsonpath $.method equals "DELETE"
+    pass  jsonpath $.headers[?@[0] == 'authorization'] does not exist
+admin/import-items.toml
+  POST http://<server>/echo  200 OK  <time>
+    pass  header Content-Length exists
+    pass  header Content-Type equals "application/json"
+    pass  jsonpath $.headers[?@[0] == 'x-api-key'] exists
+admin/send-note.toml
+  POST http://<server>/echo  200 OK  <time>
+    pass  status is 200-299
+    pass  jsonpath $.body does not equal ""
+admin/update-settings.toml
+  PUT http://<server>/echo  200 OK  <time>
+    pass  jsonpath $.method equals "PUT"
+    pass  jsonpath $.body contains "theme=dark"
+admin/upload-archive.toml
+  POST http://<server>/echo?api_key=***  200 OK  <time>
+    pass  jsonpath $.uri contains "api_key="
+    pass  jsonpath $.body contains "week,requests,failures"
+
+9 requests: 9 passed, 0 failed  <time>
+27 asserts: 27 passed, 0 failed

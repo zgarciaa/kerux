@@ -1,5 +1,211 @@
-//! `kerux`: runs collections from the command line (Phase 1).
+//! `kerux`: runs collections from the command line.
+//!
+//! The run loop is `kerux_core::run`. This binary parses the arguments,
+//! wires the crates that do the work and prints what the loop emits.
+//!
+//! Exit codes: 0 when every request passed, 1 when one failed (an assert,
+//! or no response), 2 for bad input, with nothing sent.
 
-fn main() {
-    println!("kerux {}", env!("CARGO_PKG_VERSION"));
+mod human;
+mod terminal;
+
+use std::mem::ManuallyDrop;
+use std::path::{Path, PathBuf};
+use std::pin::pin;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::{self, Thread};
+
+use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
+use kerux_core::model::{Variables, is_valid_name};
+use kerux_core::vars::{OnUnresolved, SecretChain};
+use kerux_core::{CookieJar, Run, RunOptions, SendOptions, Storage};
+use kerux_http::{Flavor, HttpEngine};
+use kerux_storage::{FolderStorage, OsKeychain};
+
+/// Bad input, as clap exits for a bad option.
+const BAD_INPUT: u8 = 2;
+
+fn command() -> Command {
+    Command::new("kerux")
+        .version(env!("CARGO_PKG_VERSION"))
+        .about("Runs HTTP request collections")
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .subcommand(
+            Command::new("run")
+                .about("Sends the requests of a collection in order and checks their asserts")
+                .after_help(
+                    "Exit codes: 0 every request passed; 1 an assert failed or a request got \
+                     no response; 2 bad input, nothing was sent.",
+                )
+                .arg(
+                    Arg::new("collection")
+                        .required(true)
+                        .value_parser(value_parser!(PathBuf))
+                        .help("The collection folder, or its collection.toml"),
+                )
+                .arg(
+                    Arg::new("env")
+                        .long("env")
+                        .value_name("name")
+                        .help("Environment: `ci` for environments/ci.toml"),
+                )
+                .arg(
+                    Arg::new("folder")
+                        .long("folder")
+                        .value_name("path")
+                        .help("Run only this folder of the collection: `users/admin`"),
+                )
+                .arg(
+                    Arg::new("var")
+                        .long("var")
+                        .value_name("key=value")
+                        .action(ArgAction::Append)
+                        .value_parser(variable)
+                        .help("Set a variable, over every other value it has; repeatable"),
+                )
+                .arg(
+                    Arg::new("bail")
+                        .long("bail")
+                        .action(ArgAction::SetTrue)
+                        .help("Stop after the first request that fails"),
+                )
+                .arg(
+                    Arg::new("allow-unresolved")
+                        .long("allow-unresolved")
+                        .action(ArgAction::SetTrue)
+                        .help("Send {{name}} as written when no variable has that name"),
+                ),
+        )
+}
+
+/// `key=value`; the value may be empty or hold more `=`.
+fn variable(text: &str) -> Result<(String, String), String> {
+    let (name, value) = text.split_once('=').ok_or("write it as key=value")?;
+    if !is_valid_name(name) {
+        return Err(format!("`{name}` is not a variable name"));
+    }
+    Ok((name.to_owned(), value.to_owned()))
+}
+
+fn main() -> ExitCode {
+    let matches = command().get_matches();
+    let result = match matches.subcommand() {
+        Some(("run", args)) => run(args),
+        _ => unreachable!("clap requires a known subcommand"),
+    };
+    result.unwrap_or_else(|error| {
+        eprintln!("kerux: {error}");
+        ExitCode::from(BAD_INPUT)
+    })
+}
+
+/// `kerux run`. An error is bad input: nothing was sent.
+fn run(args: &ArgMatches) -> Result<ExitCode, String> {
+    let path: &PathBuf = args.get_one("collection").expect("required");
+    let variables: Variables = args
+        .get_many::<(String, String)>("var")
+        .unwrap_or_default()
+        .cloned()
+        .collect();
+    let options = RunOptions {
+        environment: args.get_one("env").cloned(),
+        folder: args.get_one("folder").map(|path: &String| folder(path)),
+        bail: args.get_flag("bail"),
+        on_unresolved: if args.get_flag("allow-unresolved") {
+            OnUnresolved::Keep
+        } else {
+            OnUnresolved::Error
+        },
+        send: SendOptions {
+            cookies: Some(CookieJar::new()),
+            ..SendOptions::default()
+        },
+    };
+
+    let collection = FolderStorage
+        .open(path)
+        .map_err(|error| cannot_run(path, &error))?;
+    let run =
+        Run::new(&collection, &variables, options).map_err(|error| cannot_run(path, &error))?;
+    for warning in &collection.warnings {
+        eprintln!("{warning}");
+    }
+    // The run needs none of these files, or it would not start.
+    for error in collection.errors() {
+        eprintln!("warning: not part of this run: {error}");
+    }
+
+    let engine = HttpEngine::start(Flavor::default())
+        .map_err(|error| format!("cannot start the HTTP engine: {error}"))?;
+    // Not dropped: that waits for a DNS lookup that a timeout left behind,
+    // and the process is about to end.
+    let engine = ManuallyDrop::new(engine);
+    let secrets = SecretChain::new(OsKeychain::new());
+    let mut human = human::Reporter::new(terminal::stdout_color());
+    let summary = block_on(run.execute(&*engine, &secrets, |event| human.event(&event)));
+    human.summary(&summary);
+    Ok(if summary.success() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+/// One line for an error, or a line per file that does not load.
+fn cannot_run(path: &Path, error: &dyn std::error::Error) -> String {
+    format!("cannot run {}:\n{error}", path.display())
+}
+
+/// `--folder` as the collection names it: a Windows shell completes
+/// `users\admin\`.
+fn folder(path: &str) -> String {
+    if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.to_owned()
+    }
+}
+
+/// Runs `future` on this thread, which sleeps while it waits for the HTTP
+/// engine.
+fn block_on<F: Future>(future: F) -> F::Output {
+    struct Unpark(Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let mut future = pin!(future);
+    let waker = Waker::from(Arc::new(Unpark(thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    loop {
+        if let Poll::Ready(out) = future.as_mut().poll(&mut cx) {
+            return out;
+        }
+        thread::park();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_command_is_well_formed() {
+        command().debug_assert();
+    }
+
+    #[test]
+    fn variables_split_at_the_first_equals_sign() {
+        let pair = |name: &str, value: &str| Ok((name.to_owned(), value.to_owned()));
+        assert_eq!(variable("a=b"), pair("a", "b"));
+        assert_eq!(variable("a="), pair("a", ""));
+        assert_eq!(variable("a.b=c=d"), pair("a.b", "c=d"));
+        assert!(variable("a").is_err());
+        assert!(variable("=b").is_err());
+        assert!(variable("1a=b").is_err());
+    }
 }
