@@ -39,6 +39,13 @@ serde = { version = "1", default-features = false, features = ["std", "derive"] 
 # features: no new package and no new data in the binaries.
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 
+# The command line of `kerux` (kerux-cli): the builder API, without color or
+# derive. Already in the tree through GPUI: no new package. insta compares
+# its output with the snapshots in `tests/snapshots/`: dev-only, one package
+# without its default features (approved 2026-12-07).
+clap = { version = "4", default-features = false, features = ["std", "help", "usage", "error-context"] }
+insta = { version = "1", default-features = false }
+
 # tokio: kerux-http's engine runtime, and xtask's bench-server.
 tokio = { version = "1", default-features = false, features = ["rt", "net"] }
 

@@ -10,3 +10,14 @@ publish.workspace = true
 [[bin]]
 name = "kerux"
 path = "src/main.rs"
+
+[dependencies]
+kerux-core.workspace = true
+kerux-http.workspace = true
+kerux-storage.workspace = true
+clap.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+# bench-server, for the tests that run the binary.
+xtask.workspace = true

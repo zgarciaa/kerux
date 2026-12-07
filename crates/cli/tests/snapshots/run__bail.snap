@@ -1,0 +1,15 @@
+---
+source: crates/cli/tests/run.rs
+expression: "stable(&out.stdout, addr)"
+---
+a.toml
+  GET http://<server>/echo  200 OK  <time>
+    pass  status is 200
+b/wrong.toml
+  GET http://<server>/echo?key=***  200 OK  <time>
+    FAIL  status is one of 201, 204: expected one of 201, 204, got 200
+    pass  jsonpath $.method equals "GET"
+    FAIL  jsonpath $.uri equals "/": expected "/", got "/echo?key=***"
+
+4 requests: 1 passed, 1 failed, 2 not run  <time>
+4 asserts: 2 passed, 2 failed

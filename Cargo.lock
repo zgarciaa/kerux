@@ -3958,6 +3958,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "insta"
+version = "1.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b67d3d2e287e4b86c10b3f3b641033d1f89b74bdb39d05f34952e2b9a6fe21cd"
+dependencies = [
+ "once_cell",
+ "similar",
+ "tempfile",
+]
+
+[[package]]
 name = "instant"
 version = "0.1.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4183,6 +4194,14 @@ dependencies = [
 [[package]]
 name = "kerux-cli"
 version = "0.0.0"
+dependencies = [
+ "clap",
+ "insta",
+ "kerux-core",
+ "kerux-http",
+ "kerux-storage",
+ "xtask",
+]
 
 [[package]]
 name = "kerux-core"
