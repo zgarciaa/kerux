@@ -4248,6 +4248,7 @@ version = "0.0.0"
 dependencies = [
  "kerux-core",
  "kerux-http",
+ "kerux-storage",
  "serde_json",
  "xtask",
 ]
