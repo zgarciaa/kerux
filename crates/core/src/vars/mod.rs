@@ -218,6 +218,14 @@ impl<'a> Scope<'a> {
             .find_map(|layer| Some((&layer.source, layer.table.get(name)?)))
     }
 
+    /// Whether the environment or the collection declares `name` as a
+    /// secret, whatever else defines it.
+    pub(crate) fn declares_secret(&self, name: &str) -> bool {
+        self.layers
+            .iter()
+            .any(|layer| matches!(layer.table.get(name), Some(Binding::Secret(_))))
+    }
+
     /// Where variables come from, highest precedence first.
     pub fn sources(&self) -> impl Iterator<Item = &Source> {
         self.layers.iter().map(|layer| &layer.source)
