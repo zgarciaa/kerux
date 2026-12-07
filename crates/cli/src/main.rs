@@ -1,13 +1,14 @@
-//! `kerux`: runs collections from the command line.
+//! `kerux`: runs collections from the command line, and imports them.
 //!
 //! The run loop is `kerux_core::run`. This binary parses the arguments,
 //! wires the crates that do the work and prints what the loop emits.
 //!
-//! Exit codes: 0 when every request passed, 1 when one failed (an assert,
+//! Exit codes of a run: 0 when every request passed, 1 when one failed (an assert,
 //! or no response) or the report could not be written, 2 for bad input,
 //! with nothing sent.
 
 mod human;
+mod import;
 mod junit;
 mod terminal;
 
@@ -34,7 +35,7 @@ const BAD_INPUT: u8 = 2;
 fn command() -> Command {
     Command::new("kerux")
         .version(env!("CARGO_PKG_VERSION"))
-        .about("Runs HTTP request collections")
+        .about("Runs HTTP request collections, and imports them from other tools")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommand(
@@ -99,6 +100,7 @@ fn command() -> Command {
                         .help("The report's file, replaced if it exists"),
                 ),
         )
+        .subcommand(import::command())
 }
 
 /// `key=value`; the value may be empty or hold more `=`.
@@ -114,6 +116,10 @@ fn main() -> ExitCode {
     let matches = command().get_matches();
     let result = match matches.subcommand() {
         Some(("run", args)) => run(args),
+        Some(("import", args)) => match args.subcommand() {
+            Some(("postman", args)) => import::postman(args),
+            _ => unreachable!("clap requires a known subcommand"),
+        },
         _ => unreachable!("clap requires a known subcommand"),
     };
     result.unwrap_or_else(|error| {

@@ -1,0 +1,30 @@
+---
+source: crates/cli/tests/import.rs
+expression: "out.stdout.replace(&folder, \"<folder>\")"
+---
+Shop API: 15 requests and 3 folders in <folder>
+
+Secrets, whose values are not in the files:
+  password: has no value: set KERUX_SECRET_PASSWORD
+  token: not saved: set KERUX_SECRET_TOKEN
+  x_shop_key: not saved: set KERUX_SECRET_X_SHOP_KEY
+
+The value of a secret was here; {{name}} in its place is only text:
+  Auth / OAuth 2.0: the pre-request script, `x_shop_key`
+
+Not the same as in Postman:
+  collection: the disabled variable `old` is left out
+  collection: the pre-request script is kept in [scripts]; Kerux does not run it yet
+  Items / List items: `{{$guid}}` is sent as text: Kerux does not make up values
+  Items / List items: the test script is kept in [scripts]; Kerux does not run it yet
+  Bodies / Multipart: the file `files/a.txt` is not copied into the collection
+  Bodies / Multipart: the file `C:/Users/ada/b.txt` is not copied into the collection
+  Bodies / Multipart: the part `report` is disabled: no file was chosen
+  Bodies / File: the file `files/a.txt` is not copied into the collection
+  Bodies / GET with a body: the setting `followRedirects` is not supported
+  Bodies / GET without its body: the body is left out: Postman does not send one with GET
+  Auth / OAuth 2.0: the `oauth2` auth is not supported: it sends none
+  Auth / OAuth 2.0: the pre-request script is kept in [scripts]; Kerux does not run it yet
+  collection: the variable `base url` is now `base_url`
+  collection: saved responses are left out: 1
+  collection: descriptions of variables, params, headers and fields are left out: 1
