@@ -217,6 +217,13 @@ impl<'a> Run<'a> {
         self.requests.is_empty()
     }
 
+    /// The path and the request of each one, in the order they are sent.
+    pub fn requests(&self) -> impl Iterator<Item = (&str, &'a Request)> {
+        self.requests
+            .iter()
+            .map(|(path, request)| (path.as_str(), *request))
+    }
+
     /// Sends the requests one after another. Each secret is read once for
     /// the whole run.
     ///
