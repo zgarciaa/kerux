@@ -36,6 +36,7 @@ use std::io;
 use std::io::Write as _;
 use std::net::{SocketAddr, TcpListener};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use std::pin::Pin;
@@ -95,11 +96,18 @@ pub fn main(args: &[String]) -> ExitCode {
 /// Starts the server on its own thread (a current-thread tokio runtime) and
 /// returns its address. It serves until the process exits.
 pub fn spawn(port: u16) -> io::Result<SocketAddr> {
+    spawn_counting(port).map(|(addr, _)| addr)
+}
+
+/// [`spawn`], with the count of connections accepted so far.
+pub fn spawn_counting(port: u16) -> io::Result<(SocketAddr, Arc<AtomicUsize>)> {
     let (listener, addr) = bind(port)?;
+    let connections = Arc::new(AtomicUsize::new(0));
+    let count = connections.clone();
     run("bench-server", move || async move {
-        serve(listener, |req| async move { Ok(handle(req).await) }).await;
+        serve(listener, &count, |req| async move { Ok(handle(req).await) }).await;
     })?;
-    Ok(addr)
+    Ok((addr, connections))
 }
 
 /// A forward proxy on `127.0.0.1` for tests: it forwards absolute-form
@@ -124,7 +132,7 @@ pub fn spawn_proxy(port: u16) -> io::Result<Proxy> {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
     run("bench-proxy", move || async move {
-        serve(listener, move |req| {
+        serve(listener, &AtomicUsize::new(0), move |req| {
             let log = log.clone();
             async move { Ok(proxy(req, log).await) }
         })
@@ -156,7 +164,7 @@ where
     Ok(())
 }
 
-async fn serve<S, Fut>(listener: TcpListener, service: S)
+async fn serve<S, Fut>(listener: TcpListener, connections: &AtomicUsize, service: S)
 where
     S: Fn(Request<Incoming>) -> Fut + Clone + Send + 'static,
     Fut: std::future::Future<Output = Result<Response<Body>, Infallible>> + Send + 'static,
@@ -172,6 +180,7 @@ where
         let Ok((stream, _)) = listener.accept().await else {
             continue;
         };
+        connections.fetch_add(1, Ordering::SeqCst);
         let service = service.clone();
         tokio::spawn(async move {
             // A client that drops the connection (a cancelled request) ends
