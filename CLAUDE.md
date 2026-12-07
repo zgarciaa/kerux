@@ -106,8 +106,14 @@ gives a bash command with `{{name}}` kept or resolved (`Names`) and secrets
 as `***` or included (`Secrets`; hidden ones are never read); the inherited
 auth is written out, there is no `-L`, and what curl cannot send is an
 `ExportError`; `tests/against_curl.rs` runs the commands with bash (Unix).
-Next: Phase 1 milestone 18 (import Postman v2.1); Phase 2 after Phase 1's
-exit.
+Milestone 18 (import Postman v2.1) done 2026-12-07:
+`kerux_import::postman::parse` gives a `NewCollection` and a report, read
+from `serde_json::Value`; `Commands::create_collection` writes it in an
+empty folder after `NewCollection::move_secrets` turned its credentials into
+secrets (Q32); `kerux import postman` with `--possible-secrets move|keep`
+and `--no-keychain` (always in tests). Spec v1 has `[scripts]` (Q33): kept,
+not run until Phase 3, `kerux run` warns.
+Next: Phase 1 milestone 19 (exit round); Phase 2 after Phase 1's exit.
 
 ## Hard rules
 
@@ -173,6 +179,7 @@ cargo xtask perf-bench --scenario large-json # [P0 m6] 10 MB JSON
 cargo xtask perf-bench --scenario cli-overhead   # [P1 m2] vs curl
 cargo xtask perf-bench --scenario load-collection   # [P1 m5] 1,000 requests from disk
 cargo run -p kerux-cli -- run examples/basic # [P1 m14] the `kerux` binary; `--reporter junit --output report.xml` [P1 m15]
+cargo run -p kerux-cli -- import postman c.json new-folder   # [P1 m18]
 cargo xtask screenshot                       # [P2 m3] window captures per theme and scale
 ```
 
