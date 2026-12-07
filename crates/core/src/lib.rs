@@ -12,6 +12,7 @@ pub mod history;
 pub mod http;
 pub mod model;
 pub mod prepare;
+mod redact;
 pub mod slug;
 pub mod storage;
 pub mod vars;
