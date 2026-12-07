@@ -89,7 +89,13 @@ once), `kerux run` with `clap` (exit codes 0, 1, 2; only the files a run
 needs have to load), `insta` snapshots in `crates/cli/tests/snapshots/`; a
 `--var` over a declared secret is hidden; no history (Q30); overhead vs
 curl 0.16 ms per request on Windows.
-Next: Phase 1 milestone 15 (CLI JUnit report); Phase 2 after Phase 1's exit.
+Milestone 15 (CLI JUnit report) done 2026-12-07: `--reporter junit`
+(`crates/cli/src/junit.rs`, XML written by hand) to `--output`, or alone to
+stdout; one `<failure>` per request with all its failed asserts, requests
+left out by `--bail` are `<skipped>`; the tests check it with `xmllint`
+against Jenkins's `junit-10.xsd` (skipped where `xmllint` is missing,
+required on the Linux and macOS CI).
+Next: Phase 1 milestone 16 (import cURL); Phase 2 after Phase 1's exit.
 
 ## Hard rules
 
@@ -154,7 +160,7 @@ cargo xtask perf-bench --scenario cancel     # [P0 m5]
 cargo xtask perf-bench --scenario large-json # [P0 m6] 10 MB JSON
 cargo xtask perf-bench --scenario cli-overhead   # [P1 m2] vs curl
 cargo xtask perf-bench --scenario load-collection   # [P1 m5] 1,000 requests from disk
-cargo run -p kerux-cli -- run examples/basic # [P1 m14] the `kerux` binary
+cargo run -p kerux-cli -- run examples/basic # [P1 m14] the `kerux` binary; `--reporter junit --output report.xml` [P1 m15]
 cargo xtask screenshot                       # [P2 m3] window captures per theme and scale
 ```
 
