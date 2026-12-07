@@ -13,8 +13,8 @@ benchmark, interprets it and reports it.
 `large-json` run. `cancel` measures since milestone 5
 (`docs/phase-0/m05-async-bridge.md`), `large-json` since milestone 6
 (`docs/phase-0/m06-large-response.md`). `cli-overhead` measures the curl
-side since Phase 1 milestone 2 (`docs/phase-1/m02-measurement.md`); its
-`kerux run` line is `skipped` until Phase 1 milestone 14. `load-collection`
+side since Phase 1 milestone 2 (`docs/phase-1/m02-measurement.md`) and
+`kerux run` since milestone 14 (`docs/phase-1/m14-cli-run.md`). `load-collection`
 measures since Phase 1 milestone 5 (`docs/phase-1/m05-storage-read.md`). The later
 scenarios print that they land later and measure nothing. Never improvise a
 measurement the xtask does not make.
@@ -31,7 +31,7 @@ cargo xtask perf-bench --scenario size         # release binary sizes
 cargo xtask perf-bench --scenario cancel       # P0 m5: cancel a hung request, frames
 $env:KERUX_BENCH_RUNTIME = "multi-thread"      # bench mode only: engine runtime with 2 workers (default current-thread)
 cargo xtask perf-bench --scenario large-json   # P0 m6: 10 MB JSON, RSS and frames
-cargo xtask perf-bench --scenario cli-overhead # P1 m2: per request vs curl (kerux side from P1 m14)
+cargo xtask perf-bench --scenario cli-overhead # P1 m14: `kerux run` per request vs curl, < 5 ms
 cargo xtask perf-bench --scenario cli-overhead --runs 10
 cargo xtask perf-bench --scenario load-collection  # P1 m5: load a generated 1,000-request collection, < 200 ms
 cargo xtask perf-bench --scenario collection   # P2 m2: idle with a 500-request collection
@@ -82,6 +82,12 @@ lines=<n> layout=pretty|raw` (the body is fully indexed).
 `bench:scroll-end` jumps to the last line in 20 frames, one per frame, and
 `bench:close` drops the response, after which memory is sampled again (RSS
 after close vs before Send is recorded, not a budget line).
+
+`cli-overhead` launches no window: it builds `kerux-cli` in release,
+generates a collection of 1,000 copies of `GET /echo`
+(`xtask::fixtures::copies`) in `<target>/perf/`, and times whole processes,
+curl and `kerux run` in turns, after one warm-up of each. The run fails if
+a response is not a `200` or either side opens more than one connection.
 
 `load-collection` launches no window: it generates a collection of 1,000
 requests (`xtask::fixtures::collection`, 20 folders of 50) in

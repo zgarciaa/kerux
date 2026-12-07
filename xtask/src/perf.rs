@@ -7,9 +7,9 @@
 //! samples its memory and prints the result against the budget. It exits 1
 //! when a value is over budget. Ops the app does not answer yet are reported
 //! as `skipped`, never as failures. `cli-overhead` launches no window: it
-//! times curl (and, from Phase 1 milestone 14, `kerux run`) against
-//! bench-server. `load-collection` launches no window either: it times
-//! `kerux-storage` loading a generated collection.
+//! times curl and `kerux run` against bench-server. `load-collection`
+//! launches no window either: it times `kerux-storage` loading a generated
+//! collection.
 
 mod app;
 mod budget;
@@ -34,7 +34,7 @@ scenarios:
   size         release binary sizes
   cancel       a request to /hang is cancelled (Phase 0 milestone 5)
   large-json   a 10 MB JSON response opens and scrolls (Phase 0 milestone 6)
-  cli-overhead per request, 1,000 requests to /echo vs curl (Phase 1 milestone 2)
+  cli-overhead per request, `kerux run` vs curl, 1,000 requests to /echo (Phase 1 milestone 14)
   load-collection  loading a generated 1,000-request collection (Phase 1 milestone 5)
 
 options:
@@ -230,9 +230,8 @@ impl Report {
 fn run(options: &Options) -> Result<Report, String> {
     let scenario = options.scenario;
     if scenario == Scenario::CliOverhead {
-        // curl needs no build; milestone 14 builds kerux-cli here.
         let mut report = Report::new(scenario);
-        cli_overhead(options.runs.unwrap_or(5), &mut report)?;
+        cli_overhead(options, &mut report)?;
         return Ok(report);
     }
     if scenario == Scenario::LoadCollection {
@@ -670,45 +669,82 @@ fn large_json(gui: &Path, report: &mut Report) -> Result<(), String> {
     Ok(())
 }
 
-/// Phase 1 milestone 2: `runs` timed curl invocations (plus one warm-up)
-/// of [`overhead::REQUESTS`] requests each to `/echo`. The `kerux run` side
-/// and the overhead line land with `kerux run` in milestone 14.
-fn cli_overhead(runs: usize, report: &mut Report) -> Result<(), String> {
+/// `runs` timed runs of each side, in turns so that both see the same
+/// machine load, after one warm-up: curl and `kerux run`, each with
+/// [`overhead::REQUESTS`] requests to `/echo`. The overhead is the
+/// difference of the two means per request (Q8).
+fn cli_overhead(options: &Options, report: &mut Report) -> Result<(), String> {
     const CURL: &str = "curl";
     let n = overhead::REQUESTS;
-    let base = start_server(report)?;
+    let runs = options.runs.unwrap_or(5);
+    if options.build {
+        build_release(&["kerux-cli"])?;
+    }
+    let target = target_dir()?;
+    let kerux = target
+        .join("release")
+        .join(format!("kerux{}", std::env::consts::EXE_SUFFIX));
+    if !kerux.is_file() {
+        return Err(format!(
+            "{} not found; run without --no-build",
+            kerux.display()
+        ));
+    }
+    let (addr, connections) =
+        xtask::server::spawn_counting(0).map_err(|err| format!("bench-server: {err}"))?;
+    let url = format!("http://{addr}/echo");
+    let dir = target.join("perf").join(format!("copies-{n}"));
+    xtask::fixtures::copies(&dir, n, &url)
+        .map_err(|err| format!("cannot generate {}: {err}", dir.display()))?;
+    report.notes.push(format!("binary: {}", kerux.display()));
+    report.notes.push(format!("bench-server: http://{addr}"));
     report
         .notes
         .push(format!("curl: {}", overhead::version(CURL)?));
-    let config = overhead::ConfigFile::write(&format!("{base}/echo"), n)?;
-    overhead::run(CURL, &config, n)?;
-    let mut totals = Vec::with_capacity(runs);
-    for _ in 0..runs {
-        totals.push(overhead::run(CURL, &config, n)?.as_secs_f64() * 1000.0);
+
+    let config = overhead::ConfigFile::write(&url, n)?;
+    let mut curl_ms = Vec::with_capacity(runs);
+    let mut kerux_ms = Vec::with_capacity(runs);
+    for run in 0..=runs {
+        let curl = overhead::run(CURL, &config, n)?;
+        let kerux = overhead::run_kerux(&kerux, &dir, n, &connections)?;
+        // The first one warms up.
+        if run > 0 {
+            curl_ms.push(curl.as_secs_f64() * 1000.0);
+            kerux_ms.push(kerux.as_secs_f64() * 1000.0);
+        }
     }
-    let list: Vec<String> = totals.iter().map(|ms| format!("{ms:.0}")).collect();
-    report.notes.push(format!(
-        "{runs} runs of {n} requests over one connection, startup included (ms): {}",
-        list.join(" ")
-    ));
-    let median = budget::median(&totals).expect("runs > 0");
-    let max = budget::max(&totals).expect("runs > 0");
     // Mean per request in microseconds: a few tenths of a millisecond.
     let per_request = |total_ms: f64| total_ms * 1000.0 / n as f64;
-    report.lines.push(
-        Line::info("curl, mean per request", per_request(median), "us")
+    let mut medians = Vec::new();
+    for (side, totals) in [("curl", &curl_ms), ("kerux run", &kerux_ms)] {
+        let list: Vec<String> = totals.iter().map(|ms| format!("{ms:.0}")).collect();
+        report.notes.push(format!(
+            "{side}: {runs} runs of {n} requests over one connection, startup included (ms): {}",
+            list.join(" ")
+        ));
+        let median = budget::median(totals).expect("runs > 0");
+        let max = budget::max(totals).expect("runs > 0");
+        report.lines.push(
+            Line::info(
+                format!("{side}, mean per request"),
+                per_request(median),
+                "us",
+            )
             .with_note(format!("median of {runs} runs")),
-    );
-    report.lines.push(Line::info(
-        "curl, mean per request, slowest run",
-        per_request(max),
-        "us",
-    ));
-    report.lines.push(Line::skipped(
+        );
+        report.lines.push(Line::info(
+            format!("{side}, mean per request, slowest run"),
+            per_request(max),
+            "us",
+        ));
+        medians.push(median);
+    }
+    report.lines.push(Line::checked(
         "kerux run overhead per request",
+        (medians[1] - medians[0]) / n as f64,
         "ms",
         budget::CLI_OVERHEAD_MS,
-        "`kerux run` lands in Phase 1 milestone 14",
     ));
     Ok(())
 }

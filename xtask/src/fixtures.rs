@@ -1,6 +1,7 @@
 //! Generated fixtures: a large collection of spec v1 for
 //! `perf-bench --scenario load-collection` (Phase 1, milestone 5) and the
-//! test that loads it.
+//! test that loads it, and one of equal requests for `cli-overhead`
+//! (milestone 14).
 
 use std::fs;
 use std::io;
@@ -18,16 +19,7 @@ pub const REQUESTS_PER_FOLDER: usize = 50;
 /// `dir` is replaced if it holds a collection; any other non-empty `dir` is
 /// an error, so a wrong path cannot delete someone's files.
 pub fn collection(dir: &Path, requests: usize) -> io::Result<()> {
-    if dir.exists() {
-        if dir.join("collection.toml").is_file() {
-            fs::remove_dir_all(dir)?;
-        } else if fs::read_dir(dir)?.next().is_some() {
-            return Err(io::Error::other(format!(
-                "{} is not empty and holds no collection: not replacing it",
-                dir.display()
-            )));
-        }
-    }
+    clear(dir)?;
     fs::create_dir_all(dir.join("environments"))?;
     let folders = requests.div_ceil(REQUESTS_PER_FOLDER);
     let folder_names: Vec<String> = (1..=folders).map(|f| format!("area-{f:02}")).collect();
@@ -76,6 +68,39 @@ pub fn collection(dir: &Path, requests: usize) -> io::Result<()> {
         for (i, file) in files.iter().enumerate() {
             fs::write(path.join(file), request(first + i + 1))?;
         }
+    }
+    Ok(())
+}
+
+/// Writes a collection of `requests` copies of `GET <url>`, with no asserts
+/// and no auth, to `dir`, which is replaced as in [`collection`].
+pub fn copies(dir: &Path, requests: usize, url: &str) -> io::Result<()> {
+    clear(dir)?;
+    fs::create_dir_all(dir)?;
+    fs::write(
+        dir.join("collection.toml"),
+        "version = 1\nid = \"d1f6a3b8-2c47-4e0b-9b5d-7a8c3e6f1290\"\nname = \"Copies\"\n",
+    )?;
+    let request = format!("name = \"Copy\"\nmethod = \"GET\"\nurl = \"{url}\"\n");
+    for n in 1..=requests {
+        fs::write(dir.join(format!("copy-{n:04}.toml")), &request)?;
+    }
+    Ok(())
+}
+
+/// Removes the collection at `dir`, if any. Any other non-empty `dir` is an
+/// error.
+fn clear(dir: &Path) -> io::Result<()> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    if dir.join("collection.toml").is_file() {
+        fs::remove_dir_all(dir)?;
+    } else if fs::read_dir(dir)?.next().is_some() {
+        return Err(io::Error::other(format!(
+            "{} is not empty and holds no collection: not replacing it",
+            dir.display()
+        )));
     }
     Ok(())
 }

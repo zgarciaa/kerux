@@ -1,7 +1,8 @@
-//! The curl side of `perf-bench --scenario cli-overhead` (Phase 1
-//! milestone 2): one `curl` invocation fetches the same URL [`REQUESTS`]
-//! times over one kept-alive connection and is timed as a whole, process
-//! startup included once ([Q8](../../../docs/open-questions.md#q8)).
+//! The two sides of `perf-bench --scenario cli-overhead`. One `curl`
+//! invocation (Phase 1 milestone 2) fetches the same URL [`REQUESTS`] times
+//! over one kept-alive connection, and one `kerux run` (milestone 14) runs a
+//! collection with as many copies of that request. Each is timed as a whole,
+//! process startup included once ([Q8](../../../docs/open-questions.md#q8)).
 //!
 //! The URLs go in a config file (`-K`), not on the command line: 1,000 URLs
 //! come close to Windows' 32 K command-line limit. `--write-out` reports
@@ -10,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// Requests per timed run, on each side.
@@ -88,6 +90,46 @@ pub fn run(curl: &str, config: &ConfigFile, n: usize) -> Result<Duration, String
         1 => Ok(elapsed),
         connects => Err(format!(
             "curl opened {connects} connections, not 1: the scenario measures one \
+             kept-alive connection (Q8)"
+        )),
+    }
+}
+
+/// Runs `kerux run` once over the collection of `n` requests and times it.
+/// `connections` counts those bench-server has accepted.
+pub fn run_kerux(
+    exe: &Path,
+    collection: &Path,
+    n: usize,
+    connections: &AtomicUsize,
+) -> Result<Duration, String> {
+    let before = connections.load(Ordering::SeqCst);
+    let mut cmd = Command::new(exe);
+    cmd.arg("run")
+        .arg(collection)
+        .env("NO_PROXY", "*")
+        .stdin(Stdio::null());
+    let start = Instant::now();
+    let out = cmd
+        .output()
+        .map_err(|err| format!("cannot run {}: {err}", exe.display()))?;
+    let elapsed = start.elapsed();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let ok = stdout
+        .lines()
+        .filter(|line| line.contains("  200 OK  "))
+        .count();
+    if !out.status.success() || ok != n {
+        return Err(format!(
+            "kerux run got {ok} responses with status 200, not {n} ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    match connections.load(Ordering::SeqCst) - before {
+        1 => Ok(elapsed),
+        opened => Err(format!(
+            "kerux run opened {opened} connections, not 1: the scenario measures one \
              kept-alive connection (Q8)"
         )),
     }
