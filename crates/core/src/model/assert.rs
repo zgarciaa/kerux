@@ -1,6 +1,6 @@
 //! `[[asserts]]` blocks ([spec](../../../../docs/collection-format.md#asserts)):
-//! one subject and one check each. Checking them against a response is
-//! Phase 1, milestone 13.
+//! one subject and one check each. [`crate::asserts`] checks them against a
+//! response.
 
 use std::collections::BTreeMap;
 use std::fmt;

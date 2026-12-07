@@ -6,6 +6,7 @@
 //! arch-check` enforces that rule. The [`commands`] that change a
 //! collection live here too, so the GUI and the CLI share them.
 
+pub mod asserts;
 pub mod commands;
 pub mod cookie;
 pub mod history;

@@ -365,9 +365,10 @@ request files and environment files.
   only, a secret declaration (below). Numbers and booleans are errors: write
   `"42"`.
 - `{{name}}` in any string value (URL, params, headers, body content, auth
-  fields, other variables) is replaced by the variable's value when the
-  request is sent. That covers the names and values of params, headers,
-  form fields and parts, part and body file paths and `content_type`.
+  fields, asserts, other variables) is replaced by the variable's value when
+  the request is sent. That covers the names and values of params, headers,
+  form fields and parts, part and body file paths, `content_type`, and the
+  strings of [asserts](#asserts).
   Text in `{{ }}` that is not exactly a valid name is sent as written:
   `{{ name }}`, `{{}}`.
 - Precedence ([Q10](open-questions.md#q10)): CLI `--var` > request > folder
@@ -469,8 +470,9 @@ Checks:
   equal to the value.
 - `gt`, `ge`, `lt`, `le`: numeric comparison; a non-number fails.
 - `type`: one of `"string"`, `"number"`, `"integer"`, `"boolean"`,
-  `"array"`, `"object"`, `"null"`. TOML has no null: `type = "null"` is how
-  to check for one.
+  `"array"`, `"object"`, `"null"`. A number with no fractional part is an
+  `integer`, however it is written (`1.0`, `1e3`). TOML has no null:
+  `type = "null"` is how to check for one.
 
 Rules:
 
@@ -480,7 +482,15 @@ Rules:
   `exists` counts nodes; every other check needs the path to select exactly
   one node, and fails naming the count otherwise. To check several nodes,
   write a path that selects one (a filter or an index).
+- A path that is not valid JSONPath fails its assert, not the load: it may
+  hold variables.
 - A body that is not JSON fails every `jsonpath` assert with that message.
+- Variables are resolved in the header name, the path and the strings of
+  `equals`, `not_equals` and `contains` (inside arrays and tables too, not
+  in a table's keys), before the request is sent
+  ([Q31](open-questions.md#q31)). The result is a string: with
+  `count = "3"`, `equals = "{{count}}"` is `"3"`, which the number 3 does
+  not equal.
 - A block with no subject, two subjects, a check its subject does not take,
   or (other than `status` and `max_duration_ms`) no check is a load error.
 - An assert can be turned off by commenting it out; Kerux keeps comments.
