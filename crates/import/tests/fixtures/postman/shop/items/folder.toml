@@ -1,0 +1,13 @@
+name = "Items"
+description = "What the shop sells."
+order = [
+  "list-items.toml",
+  "get-item.toml",
+  "create-item.toml",
+]
+
+[variables]
+size = "42"
+
+[auth]
+type = "none"

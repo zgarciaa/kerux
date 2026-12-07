@@ -1,0 +1,27 @@
+version = 1
+id = "7c1b5a52-8f0e-4b57-9c53-1f6f0a7be214"
+name = "Shop API"
+description = '''
+Written for Kerux's tests.
+Every part of v2.1 that Kerux imports.'''
+order = [
+  "items/",
+  "bodies/",
+  "auth/",
+]
+
+[variables]
+base_url = "http://127.0.0.1:8787"
+password = { secret = true }
+size = "7"
+token = { secret = true }
+x_shop_key = { secret = true }
+
+[auth]
+type = "bearer"
+token = "{{token}}"
+
+[scripts]
+pre_request = '''
+pm.variables.set('now', Date.now());
+'''

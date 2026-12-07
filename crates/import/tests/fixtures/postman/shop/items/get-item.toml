@@ -1,0 +1,6 @@
+name = "Get item"
+method = "GET"
+url = "{{base_url}}/{{resource}}/{{size}}"
+
+[variables]
+resource = "json"

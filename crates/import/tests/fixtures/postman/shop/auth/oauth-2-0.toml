@@ -1,0 +1,11 @@
+name = "OAuth 2.0"
+method = "GET"
+url = "{{base_url}}/echo"
+
+[auth]
+type = "none"
+
+[scripts]
+pre_request = '''
+console.log('{{x_shop_key}}');
+'''

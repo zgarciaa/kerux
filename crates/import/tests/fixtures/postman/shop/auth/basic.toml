@@ -1,0 +1,8 @@
+name = "Basic"
+method = "GET"
+url = "{{base_url}}/echo"
+
+[auth]
+type = "basic"
+username = "ada"
+password = "{{password}}"

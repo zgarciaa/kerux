@@ -1,0 +1,14 @@
+name = "GraphQL"
+method = "POST"
+url = "{{base_url}}/echo"
+
+[body]
+type = "json"
+content = '''
+{
+  "query": "query ($id: ID!) {\n  item(id: $id) { name }\n}",
+  "variables": {
+    "id": {{size}}
+  }
+}
+'''

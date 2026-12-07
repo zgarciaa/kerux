@@ -1,0 +1,10 @@
+name = "Form"
+method = "POST"
+url = "{{base_url}}/echo"
+
+[body]
+type = "form"
+fields = [
+  { name = "a", value = "x y&100%" },
+  { name = "b", value = "2", enabled = false },
+]

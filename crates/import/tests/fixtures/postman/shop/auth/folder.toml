@@ -1,0 +1,7 @@
+name = "Auth"
+order = [
+  "inherited.toml",
+  "basic.toml",
+  "oauth-2-0.toml",
+  "basic-2.toml",
+]

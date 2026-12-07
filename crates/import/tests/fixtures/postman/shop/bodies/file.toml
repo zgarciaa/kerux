@@ -1,0 +1,10 @@
+name = "File"
+method = "POST"
+url = "{{base_url}}/echo"
+headers = [
+  { name = "Content-Type", value = "text/csv" },
+]
+
+[body]
+type = "file"
+path = "files/a.txt"

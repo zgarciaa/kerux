@@ -118,6 +118,20 @@ pub(crate) fn query_params(query: &str) -> Option<Vec<Param>> {
         .collect()
 }
 
+/// Takes `user:password@` out of a URL, decoded. `None`, with the URL as it
+/// was, when it has none or it does not decode.
+pub(crate) fn take_userinfo(url: &mut String) -> Option<(String, String)> {
+    let start = url.find("://")? + "://".len();
+    let rest = &url[start..];
+    let authority = &rest[..rest.find(['/', '?']).unwrap_or(rest.len())];
+    let (userinfo, _) = authority.rsplit_once('@')?;
+    let (name, password) = userinfo.split_once(':').unwrap_or((userinfo, ""));
+    let decoded = (decode(name, false)?, decode(password, false)?);
+    let end = start + userinfo.len() + 1;
+    url.replace_range(start..end, "");
+    Some(decoded)
+}
+
 /// The fields of a urlencoded body. `None` when it is something else sent
 /// with that type, as `curl -d '{"a": 1}'` does.
 pub(crate) fn form_fields(body: &str) -> Option<Vec<Param>> {
@@ -140,7 +154,7 @@ pub(crate) fn form_fields(body: &str) -> Option<Vec<Param>> {
         .collect()
 }
 
-fn has_variables(template: &str) -> bool {
+pub(crate) fn has_variables(template: &str) -> bool {
     parse(template)
         .iter()
         .any(|(_, piece)| matches!(piece, Piece::Variable(_)))

@@ -9,11 +9,13 @@ publish.workspace = true
 
 [dependencies]
 kerux-core.workspace = true
+# Postman's files. Already in the tree through kerux-core (approved
+# 2026-12-07).
+serde_json.workspace = true
 
 [dev-dependencies]
 # `against_curl`: curl and the imported request, both against bench-server.
 kerux-http.workspace = true
 # The requests of `examples/`, for the round trip.
 kerux-storage.workspace = true
-serde_json.workspace = true
 xtask.workspace = true

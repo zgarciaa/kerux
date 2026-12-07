@@ -1,0 +1,264 @@
+{
+  "info": {
+    "_postman_id": "3f0d2f3e-6f0b-4a51-8f6c-2b1f4f1d9a10",
+    "name": "Shop API",
+    "description": "Written for Kerux's tests.\r\nEvery part of v2.1 that Kerux imports.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "_exporter_id": "1"
+  },
+  "item": [
+    {
+      "name": "Items",
+      "description": { "content": "What the shop sells.", "type": "text/plain" },
+      "item": [
+        {
+          "name": "List items",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"ok\", () => {\r",
+                  "  pm.response.to.have.status(200);\r",
+                  "});"
+                ],
+                "type": "text/javascript",
+                "packages": {}
+              }
+            },
+            { "listen": "prerequest", "script": { "exec": [""], "type": "text/javascript" } }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Accept", "value": "application/json", "description": "Only JSON" },
+              { "key": "X-Trace", "value": "{{$guid}}" },
+              { "key": "X-Debug", "value": "1", "disabled": true }
+            ],
+            "url": {
+              "raw": "{{base url}}/echo?q=red%20shoes&tag=a&tag=b&size={{size}}",
+              "host": ["{{base url}}"],
+              "path": ["echo"],
+              "query": [
+                { "key": "q", "value": "red%20shoes" },
+                { "key": "tag", "value": "a" },
+                { "key": "tag", "value": "b" },
+                { "key": "size", "value": "{{size}}" },
+                { "key": "page", "value": "2", "disabled": true },
+                { "key": "flag", "value": null }
+              ]
+            },
+            "description": "Every item."
+          },
+          "response": [{ "name": "An example", "code": 200, "body": "[]" }]
+        },
+        {
+          "name": "Get item",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base url}}/:resource/:size",
+              "host": ["{{base url}}"],
+              "path": [":resource", ":size"],
+              "variable": [
+                { "key": "resource", "value": "json" },
+                { "key": "size", "value": "{{size}}" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Create item",
+          "request": {
+            "auth": {
+              "type": "apikey",
+              "apikey": [
+                { "key": "value", "value": "shop-key-1234", "type": "string" },
+                { "key": "key", "value": "X-Shop-Key", "type": "string" },
+                { "key": "in", "value": "header", "type": "string" }
+              ]
+            },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\r\n  \"name\": \"shoe\",\r\n  \"size\": {{size}}\r\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": { "raw": "{{base url}}/echo", "host": ["{{base url}}"], "path": ["echo"] }
+          },
+          "response": []
+        }
+      ],
+      "variable": [{ "key": "size", "value": "42" }],
+      "auth": { "type": "noauth" }
+    },
+    {
+      "name": "Bodies",
+      "item": [
+        {
+          "name": "XML",
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "body": { "mode": "raw", "raw": "<a/>", "options": { "raw": { "language": "xml" } } },
+            "url": "{{base url}}/echo?a=1"
+          }
+        },
+        {
+          "name": "Text",
+          "request": {
+            "method": "POST",
+            "header": null,
+            "body": { "mode": "raw", "raw": "two\nlines" },
+            "url": "{{base url}}/echo"
+          }
+        },
+        {
+          "name": "Form",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                { "key": "a", "value": "x y&100%", "type": "text" },
+                { "key": "b", "value": "2", "type": "text", "disabled": true }
+              ]
+            },
+            "url": "{{base url}}/echo"
+          }
+        },
+        {
+          "name": "Multipart",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "title", "value": "Report", "type": "text" },
+                { "key": "meta", "value": "{}", "type": "text", "contentType": "application/json" },
+                { "key": "files", "type": "file", "src": ["files/a.txt", "/C:/Users/ada/b.txt"], "disabled": true },
+                { "key": "report", "type": "file", "src": [] }
+              ]
+            },
+            "url": "{{base url}}/echo"
+          }
+        },
+        {
+          "name": "File",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "text/csv" }],
+            "body": { "mode": "file", "file": { "src": "files/a.txt" } },
+            "url": "{{base url}}/echo"
+          }
+        },
+        {
+          "name": "GraphQL",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "graphql",
+              "graphql": {
+                "query": "query ($id: ID!) {\n  item(id: $id) { name }\n}",
+                "variables": "{\n  \"id\": {{size}}\n}"
+              }
+            },
+            "url": "{{base url}}/echo"
+          }
+        },
+        {
+          "name": "GET with a body",
+          "protocolProfileBehavior": { "disableBodyPruning": true, "followRedirects": false },
+          "request": {
+            "method": "GET",
+            "header": [],
+            "body": { "mode": "raw", "raw": "sent" },
+            "url": "{{base url}}/echo"
+          }
+        },
+        {
+          "name": "GET without its body",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "body": { "mode": "raw", "raw": "not sent" },
+            "url": "{{base url}}/echo"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "Inherited",
+          "request": { "method": "GET", "header": [], "url": "{{base url}}/echo" }
+        },
+        {
+          "name": "Basic",
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                { "key": "password", "value": "{{password}}", "type": "string" },
+                { "key": "username", "value": "ada", "type": "string" }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{base url}}/echo"
+          }
+        },
+        {
+          "name": "OAuth 2.0",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": { "exec": "console.log('shop-key-1234');", "type": "text/javascript" }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "oauth2",
+              "oauth2": [{ "key": "accessToken", "value": "oauth-token-99", "type": "string" }]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{base url}}/echo"
+          }
+        },
+        {
+          "name": "Basic",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "protocol": "http", "host": ["127", "0", "0", "1"], "port": "1", "path": ["echo"] }
+          }
+        }
+      ]
+    }
+  ],
+  "auth": {
+    "type": "bearer",
+    "bearer": [{ "key": "token", "value": "{{token}}", "type": "string" }]
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": { "type": "text/javascript", "exec": ["pm.variables.set('now', Date.now());"] }
+    }
+  ],
+  "variable": [
+    { "key": "base url", "value": "http://127.0.0.1:8787", "type": "string" },
+    { "key": "size", "value": "7" },
+    { "key": "token", "value": "bearer-token-1", "type": "string" },
+    { "key": "password", "value": "", "type": "secret" },
+    { "key": "old", "value": "1", "disabled": true }
+  ]
+}

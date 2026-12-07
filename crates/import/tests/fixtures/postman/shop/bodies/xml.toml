@@ -1,0 +1,11 @@
+name = "XML"
+method = "PUT"
+url = "{{base_url}}/echo"
+query = [
+  { name = "a", value = "1" },
+]
+
+[body]
+type = "xml"
+content = '''
+<a/>'''

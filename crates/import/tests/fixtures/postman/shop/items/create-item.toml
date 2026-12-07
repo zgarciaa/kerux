@@ -1,0 +1,17 @@
+name = "Create item"
+method = "POST"
+url = "{{base_url}}/echo"
+
+[auth]
+type = "api_key"
+name = "X-Shop-Key"
+value = "{{x_shop_key}}"
+in = "header"
+
+[body]
+type = "json"
+content = '''
+{
+  "name": "shoe",
+  "size": {{size}}
+}'''

@@ -1,0 +1,24 @@
+name = "List items"
+description = "Every item."
+method = "GET"
+url = "{{base_url}}/echo"
+query = [
+  { name = "q", value = "red shoes" },
+  { name = "tag", value = "a" },
+  { name = "tag", value = "b" },
+  { name = "size", value = "{{size}}" },
+  { name = "page", value = "2", enabled = false },
+  { name = "flag", value = "" },
+]
+headers = [
+  { name = "Accept", value = "application/json" },
+  { name = "X-Trace", value = "{{$guid}}" },
+  { name = "X-Debug", value = "1", enabled = false },
+]
+
+[scripts]
+tests = '''
+pm.test("ok", () => {
+  pm.response.to.have.status(200);
+});
+'''
