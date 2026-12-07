@@ -4,11 +4,15 @@
 //! wires the crates that do the work and prints what the loop emits.
 //!
 //! Exit codes: 0 when every request passed, 1 when one failed (an assert,
-//! or no response), 2 for bad input, with nothing sent.
+//! or no response) or the report could not be written, 2 for bad input,
+//! with nothing sent.
 
 mod human;
+mod junit;
 mod terminal;
 
+use std::fs::File;
+use std::io::{self, Write as _};
 use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
@@ -38,7 +42,8 @@ fn command() -> Command {
                 .about("Sends the requests of a collection in order and checks their asserts")
                 .after_help(
                     "Exit codes: 0 every request passed; 1 an assert failed or a request got \
-                     no response; 2 bad input, nothing was sent.",
+                     no response, or the report could not be written; 2 bad input, nothing \
+                     was sent.",
                 )
                 .arg(
                     Arg::new("collection")
@@ -77,6 +82,21 @@ fn command() -> Command {
                         .long("allow-unresolved")
                         .action(ArgAction::SetTrue)
                         .help("Send {{name}} as written when no variable has that name"),
+                )
+                .arg(
+                    Arg::new("reporter")
+                        .long("reporter")
+                        .value_name("format")
+                        .value_parser(["junit"])
+                        .help("Write a report: to --output, or to stdout in place of the results"),
+                )
+                .arg(
+                    Arg::new("output")
+                        .long("output")
+                        .value_name("file")
+                        .requires("reporter")
+                        .value_parser(value_parser!(PathBuf))
+                        .help("The report's file, replaced if it exists"),
                 ),
         )
 }
@@ -138,15 +158,52 @@ fn run(args: &ArgMatches) -> Result<ExitCode, String> {
         eprintln!("warning: not part of this run: {error}");
     }
 
+    // Before anything is sent: a run whose report has nowhere to go is bad
+    // input.
+    let output: Option<&PathBuf> = args.get_one("output");
+    let file = output
+        .map(|path| File::create(path).map_err(|error| cannot_write(path, &error)))
+        .transpose()?;
+    // `junit` is the only format.
+    let mut junit = args.contains_id("reporter").then(junit::Reporter::new);
+    // A report on stdout goes alone.
+    let mut human =
+        (junit.is_none() || file.is_some()).then(|| human::Reporter::new(terminal::stdout_color()));
+
     let engine = HttpEngine::start(Flavor::default())
         .map_err(|error| format!("cannot start the HTTP engine: {error}"))?;
     // Not dropped: that waits for a DNS lookup that a timeout left behind,
     // and the process is about to end.
     let engine = ManuallyDrop::new(engine);
     let secrets = SecretChain::new(OsKeychain::new());
-    let mut human = human::Reporter::new(terminal::stdout_color());
-    let summary = block_on(run.execute(&*engine, &secrets, |event| human.event(&event)));
-    human.summary(&summary);
+    let summary = block_on(run.execute(&*engine, &secrets, |event| {
+        if let Some(human) = &mut human {
+            human.event(&event);
+        }
+        if let Some(junit) = &mut junit {
+            junit.event(&event);
+        }
+    }));
+    if let Some(human) = &human {
+        human.summary(&summary);
+    }
+    if let Some(junit) = &junit {
+        let xml = junit.xml(&collection.file.name, &run, &summary);
+        let written = match file {
+            Some(mut file) => file.write_all(xml.as_bytes()),
+            None => {
+                let mut stdout = io::stdout().lock();
+                stdout
+                    .write_all(xml.as_bytes())
+                    .and_then(|()| stdout.flush())
+            }
+        };
+        if let Err(error) = written {
+            let path = output.map_or(Path::new("stdout"), PathBuf::as_path);
+            eprintln!("kerux: {}", cannot_write(path, &error));
+            return Ok(ExitCode::FAILURE);
+        }
+    }
     Ok(if summary.success() {
         ExitCode::SUCCESS
     } else {
@@ -157,6 +214,10 @@ fn run(args: &ArgMatches) -> Result<ExitCode, String> {
 /// One line for an error, or a line per file that does not load.
 fn cannot_run(path: &Path, error: &dyn std::error::Error) -> String {
     format!("cannot run {}:\n{error}", path.display())
+}
+
+fn cannot_write(path: &Path, error: &io::Error) -> String {
+    format!("cannot write the report to {}: {error}", path.display())
 }
 
 /// `--folder` as the collection names it: a Windows shell completes

@@ -233,6 +233,121 @@ fn cookies_last_for_the_run() {
     assert_eq!(out.code, Some(0), "{}", out.stdout);
 }
 
+/// Runs with a JUnit report in a file: the output and the report, which
+/// the schema accepts.
+fn kerux_junit(test: &str, collection: &Path, args: &[&str]) -> (Output, String) {
+    let dir = Scratch::new(&format!("{test}-report"), &[]);
+    let path = dir.0.join("report.xml");
+    // A longer, older report is replaced.
+    fs::write(&path, "old".repeat(10_000)).unwrap();
+    let report = ["--reporter", "junit", "--output", path.to_str().unwrap()];
+    let out = kerux(collection, &[args, &report].concat());
+    let xml = fs::read_to_string(&path).unwrap();
+    for secret in [API_TOKEN, API_KEY, PASSWORD] {
+        assert!(!xml.contains(secret), "{xml}");
+    }
+    check_schema(&path);
+    (out, xml)
+}
+
+/// Checks a report against the schema of Jenkins's xunit plugin with
+/// `xmllint`. Without it the check is left out, except on the Linux and
+/// macOS CI runners.
+fn check_schema(report: &Path) {
+    let schema = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/junit-10.xsd");
+    let result = Command::new("xmllint")
+        .args(["--noout", "--nonet", "--schema"])
+        .arg(schema)
+        .arg(report)
+        .output();
+    match result {
+        Ok(out) => assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        ),
+        Err(error) => {
+            let required = cfg!(unix) && std::env::var_os("CI").is_some();
+            assert!(!required, "xmllint: {error}");
+            eprintln!("not checked against the schema: xmllint: {error}");
+        }
+    }
+}
+
+/// `xml` with the server's address and the times as fixed words.
+fn stable_xml(xml: &str, addr: SocketAddr) -> String {
+    let xml = xml.replace(&addr.to_string(), "<server>");
+    let mut parts = xml.split(" time=\"");
+    let mut out = parts.next().unwrap().to_owned();
+    for part in parts {
+        let (time, rest) = part.split_once('"').unwrap();
+        let (_, decimals) = time.split_once('.').unwrap();
+        assert!(time.parse::<f64>().is_ok() && decimals.len() == 3, "{time}");
+        out += " time=\"<time>\"";
+        out += rest;
+    }
+    out
+}
+
+#[test]
+fn junit_reports_examples_basic() {
+    let addr = server::spawn(0).unwrap();
+    let base_url = base_url(addr);
+    let args = ["--env", "ci", "--var", &base_url];
+    let (out, xml) = kerux_junit("junit-basic", &examples_basic(), &args);
+    assert_eq!(out.stderr, "");
+    // The same output as without a report.
+    insta::assert_snapshot!("examples_basic", stable(&out.stdout, addr));
+    insta::assert_snapshot!("junit_examples_basic", stable_xml(&xml, addr));
+    assert_eq!(out.code, Some(0));
+}
+
+#[test]
+fn junit_tells_failures_from_errors() {
+    let addr = server::spawn(0).unwrap();
+    let scratch = failing("junit-failing");
+    let (out, xml) = kerux_junit("junit-failing", &scratch.0, &["--var", &base_url(addr)]);
+    insta::assert_snapshot!("junit_failing", stable_xml(&xml, addr));
+    assert_eq!(out.code, Some(1));
+}
+
+#[test]
+fn junit_skips_what_bail_left_out() {
+    let addr = server::spawn(0).unwrap();
+    let scratch = failing("junit-bail");
+    let args = ["--bail", "--var", &base_url(addr)];
+    let (out, xml) = kerux_junit("junit-bail", &scratch.0, &args);
+    insta::assert_snapshot!("junit_bail", stable_xml(&xml, addr));
+    assert_eq!(out.code, Some(1));
+}
+
+#[test]
+fn junit_escapes_names_and_values() {
+    let addr = server::spawn(0).unwrap();
+    let request = "name = \"<b> & \\\"q\\\" \\u0007ñ\"\nmethod = \"GET\"\n\
+                   url = \"{{base_url}}/echo\"\n\n\
+                   [[asserts]]\njsonpath = \"$.method\"\nequals = \"<&>\\u0007\"\n";
+    let scratch = Scratch::new("junit-escape", &[("a.toml", request)]);
+    let (out, xml) = kerux_junit("junit-escape", &scratch.0, &["--var", &base_url(addr)]);
+    assert_eq!(out.code, Some(1), "{}", out.stderr);
+    assert!(
+        xml.contains("name=\"&lt;b&gt; &amp; &quot;q&quot; \u{fffd}ñ\""),
+        "{xml}"
+    );
+    assert!(xml.contains("&lt;&amp;&gt;"), "{xml}");
+}
+
+#[test]
+fn junit_without_an_output_goes_alone_to_stdout() {
+    let addr = server::spawn(0).unwrap();
+    let scratch = Scratch::new("junit-stdout", &[("a.toml", OK)]);
+    let args = ["--reporter", "junit", "--var", &base_url(addr)];
+    let out = kerux(&scratch.0, &args);
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert!(out.stdout.starts_with("<?xml "), "{}", out.stdout);
+    assert!(out.stdout.ends_with("</testsuites>\n"), "{}", out.stdout);
+}
+
 #[test]
 fn bad_input_exits_2_and_sends_nothing() {
     let scratch = Scratch::new(
@@ -243,8 +358,11 @@ fn bad_input_exits_2_and_sends_nothing() {
             ("environments/old.toml", "name = 1\n"),
         ],
     );
+    let ok = Scratch::new("bad-output", &[("a.toml", OK)]);
     let missing = scratch.0.join("nope");
-    let cases: [(&Path, &[&str], &str); 9] = [
+    let nowhere = missing.join("report.xml");
+    let nowhere = nowhere.to_str().unwrap();
+    let cases: [(&Path, &[&str], &str); 12] = [
         (&missing, &[], "not found"),
         (
             &scratch.0.join("b"),
@@ -270,6 +388,17 @@ fn bad_input_exits_2_and_sends_nothing() {
         (&scratch.0, &["--nope"], "unexpected argument '--nope'"),
         (&scratch.0, &["--var", "page"], "write it as key=value"),
         (&scratch.0, &["--var", "1=2"], "`1` is not a variable name"),
+        (&scratch.0, &["--reporter", "tap"], "invalid value 'tap'"),
+        (
+            &scratch.0,
+            &["--output", "report.xml"],
+            "--reporter <format>",
+        ),
+        (
+            &ok.0,
+            &["--reporter", "junit", "--output", nowhere],
+            "cannot write the report to ",
+        ),
     ];
     for (collection, args, message) in cases {
         let out = kerux(collection, args);
