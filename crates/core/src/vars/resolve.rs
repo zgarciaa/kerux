@@ -425,7 +425,12 @@ impl<'s, 'a> Resolver<'s, 'a> {
                 self.stack.push(name.to_owned());
                 let value = self.text(template, Field::Variable(name.to_owned()));
                 self.stack.pop();
-                value?
+                let mut value = value?;
+                // A secret given as `--var` is still a secret.
+                if *source == Source::Cli && scope.declares_secret(name) {
+                    value.hide();
+                }
+                value
             }
             Binding::Secret(reference) => {
                 let key = SecretKey {

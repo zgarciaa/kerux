@@ -421,7 +421,8 @@ admin_password = { secret = true, env = "CI_ADMIN_PASSWORD" }
   is not set either. An empty environment variable counts as not set: CI
   systems give an empty value for a secret they do not have.
 - Secret values never appear in collection files, logs or history (history
-  stores `***`).
+  stores `***`). A `--var` that gives the value of a declared secret is
+  hidden the same way.
 
 ## Environment file
 

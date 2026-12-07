@@ -266,6 +266,25 @@ fn scopes_list_their_sources_and_bindings() {
 }
 
 #[test]
+fn a_secret_given_on_the_command_line_stays_secret() {
+    let secret = || Variable::Secret(SecretRef::default());
+    let c = collection(
+        VariableDecls::from_iter([("key", secret())]),
+        VariableDecls::from_iter([("token", secret())]),
+        Variables::default(),
+        Variables::default(),
+        request("http://x/{{key}}/{{token}}/{{page}}", Variables::default()),
+    );
+    let cli = plain([("key", "k-{{page}}"), ("token", "t0k3n"), ("page", "2")]);
+    // The store is never asked.
+    let resolved = resolve(&c, &cli, &NoSecrets, OnUnresolved::Error).unwrap();
+    assert_eq!(resolved.url.as_str(), "http://x/k-2/t0k3n/2");
+    assert_eq!(resolved.url.shown(), "http://x/***/***/2");
+    let secrets: Vec<&str> = resolved.url.secrets().iter().map(|s| s.expose()).collect();
+    assert_eq!(secrets, ["k-2", "t0k3n"]);
+}
+
+#[test]
 fn an_unknown_environment_lists_the_known_ones() {
     let c = collection(
         VariableDecls::default(),
