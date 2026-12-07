@@ -1,0 +1,4 @@
+curl --url ^"https://example.com/login^" ^
+  -H ^"Content-Type: application/x-www-form-urlencoded; charset=UTF-8^" ^
+  -H ^"Origin: https://example.com^" ^
+  --data-raw ^"user=ada^%^40example.com^&pass=a+b^%^26c^&remember=^"

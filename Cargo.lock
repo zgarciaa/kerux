@@ -4245,6 +4245,12 @@ dependencies = [
 [[package]]
 name = "kerux-import"
 version = "0.0.0"
+dependencies = [
+ "kerux-core",
+ "kerux-http",
+ "serde_json",
+ "xtask",
+]
 
 [[package]]
 name = "kerux-script"

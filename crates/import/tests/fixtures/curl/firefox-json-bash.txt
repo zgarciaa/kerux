@@ -1,0 +1,7 @@
+curl 'https://api.example.com/v1/users/7' \
+  --compressed \
+  -X PUT \
+  -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer example-token' \
+  -H 'X-Path: C:\tmp\' \
+  --data-raw $'{\n  "name": "Jos\xe9 \ud83d\ude00",\n  "note": "it\'s \\"100%\\" <b>&amp;</b> $HOME ^ %PATH% \041"\n}'
