@@ -23,8 +23,9 @@ use crate::model::{
 };
 
 pub use resolve::{
-    Field, HIDDEN, MAX_DEPTH, Missing, OnUnresolved, ResolveError, ResolvedAuth, ResolvedBody,
-    ResolvedPart, ResolvedPartContent, ResolvedRequest, Resolver, Text, resolve_request,
+    Field, HIDDEN, MAX_DEPTH, Missing, OnUnresolved, ResolveError, ResolvedAssert, ResolvedAuth,
+    ResolvedBody, ResolvedPart, ResolvedPartContent, ResolvedRequest, Resolver, Text,
+    resolve_request,
 };
 #[cfg(test)]
 pub(crate) use secrets::MemoryKeychain;

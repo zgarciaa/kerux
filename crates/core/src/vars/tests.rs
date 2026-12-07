@@ -886,3 +886,57 @@ fn shown_text_hides_each_secret_part() {
     assert_eq!((username.shown(), password.shown()), ("h", "***"));
     assert_eq!(password.as_str(), "literal-h");
 }
+
+/// Every string of an assert (Q31), resolved with the rest of the request.
+#[test]
+fn asserts_are_resolved() {
+    use crate::model::{Assert, StatusMatch};
+    let assert = |block: serde_json::Value| -> Assert { serde_json::from_value(block).unwrap() };
+    let mut r = request("http://h/", plain([("n", "Vary"), ("id", "7")]));
+    r.asserts = [
+        serde_json::json!({"status": 200}),
+        serde_json::json!({"header": "{{n}}", "equals": "a {{id}}"}),
+        serde_json::json!({"jsonpath": "$[?@.id == '{{id}}']", "exists": true}),
+        // Values, not keys.
+        serde_json::json!({"jsonpath": "$", "equals": {"{{id}}": ["{{id}}", 1, "\\{{id}}"]}}),
+        serde_json::json!({"jsonpath": "$", "not_equals": "{{api_key}}"}),
+    ]
+    .map(assert)
+    .to_vec();
+    let mut c = collection(
+        [("api_key", Variable::Secret(SecretRef::default()))]
+            .into_iter()
+            .collect(),
+        VariableDecls::default(),
+        Variables::default(),
+        Variables::default(),
+        r,
+    );
+    let secrets = MapSecrets::default().with(None, "api_key", "s3cr3t-key");
+    let cli = Variables::default();
+    let resolved = resolve(&c, &cli, &secrets, OnUnresolved::Error).unwrap();
+    let got: Vec<&Assert> = resolved.asserts.iter().map(|a| a.assert()).collect();
+    let want = [
+        serde_json::json!({"status": 200}),
+        serde_json::json!({"header": "Vary", "equals": "a 7"}),
+        serde_json::json!({"jsonpath": "$[?@.id == '7']", "exists": true}),
+        serde_json::json!({"jsonpath": "$", "equals": {"{{id}}": ["7", 1, "{{id}}"]}}),
+        serde_json::json!({"jsonpath": "$", "not_equals": "s3cr3t-key"}),
+    ]
+    .map(assert);
+    assert_eq!(got, want.iter().collect::<Vec<_>>());
+    let shown = format!("{resolved:?}");
+    assert!(!shown.contains("s3cr3t"), "{shown}");
+    // The history and the results look for an assert's secrets too.
+    let prepared = crate::prepare(resolved, std::path::Path::new(""), Default::default());
+    assert_eq!(prepared.redaction.secrets, [Sensitive::new("s3cr3t-key")]);
+
+    // A missing name stops the request, naming the assert.
+    request_at_path(&mut c).asserts = vec![
+        Assert::Status(StatusMatch::Code(200)),
+        assert(serde_json::json!({"header": "{{nope}}", "contains": "{{nope}}"})),
+    ];
+    let err = resolve(&c, &cli, &secrets, OnUnresolved::Error).unwrap_err();
+    assert_eq!(err.to_string(), "unresolved variable: `nope` in assert 2");
+    assert!(resolve(&c, &cli, &secrets, OnUnresolved::Keep).is_ok());
+}

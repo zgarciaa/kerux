@@ -1,6 +1,6 @@
 //! Finding a request's secrets in what is kept or shown of it and of its
 //! response, which may repeat what was sent: the [history](crate::history)
-//! and the results of asserts.
+//! and the results of [asserts](crate::asserts).
 
 use crate::http::PreparedRequest;
 use crate::prepare::{base64, encode_component};

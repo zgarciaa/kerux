@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use crate::cookie::{Cookie, CookieJar};
 use crate::model::Sensitive;
+use crate::vars::ResolvedAssert;
 
 /// A request ready to go on the wire: variables resolved, the query string
 /// encoded into `url`, the body encoded with its `Content-Type`, auth
@@ -23,7 +24,7 @@ use crate::model::Sensitive;
 ///
 /// `Debug` prints the [shown](PreparedRequest::shown_url) URL and headers,
 /// and `***` for a body that holds a secret, so it is safe to log.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct PreparedRequest {
     /// Any HTTP method token (`GET`, `POST`, or a custom one).
     pub method: String,
@@ -33,6 +34,8 @@ pub struct PreparedRequest {
     pub headers: Vec<(String, String)>,
     pub body: RequestBody,
     pub options: SendOptions,
+    /// Not sent: what [`crate::asserts::check`] checks the response against.
+    pub asserts: Vec<ResolvedAssert>,
     /// What logs, errors and the history show in place of the values that
     /// hold a secret. Empty when none does.
     pub redaction: Redaction,
@@ -53,9 +56,10 @@ pub struct Redaction {
     /// `body` with each secret as `***`, encoded the same way; `None` when
     /// the body holds none.
     pub body: Option<RequestBody>,
-    /// The secrets the request holds (secret variables, credential fields,
-    /// the encoded Basic credentials), without repeats. The history looks
-    /// for them in the response, which may repeat what was sent.
+    /// The secrets the request and its asserts hold (secret variables,
+    /// credential fields, the encoded Basic credentials), without repeats.
+    /// The history and the results of asserts look for them in the response,
+    /// which may repeat what was sent.
     pub secrets: Vec<Sensitive>,
 }
 

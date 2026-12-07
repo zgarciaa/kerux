@@ -6,7 +6,10 @@ use std::fmt;
 
 use super::template::{Piece, parse};
 use super::{Binding, Scope, SecretError, SecretKey, SecretStore, Source};
-use crate::model::{ApiKeyLocation, Auth, Body, Method, Param, PartContent, Request, Sensitive};
+use crate::model::{
+    ApiKeyLocation, Assert, AssertValue, Auth, Body, HeaderCheck, JsonCheck, Method, Param,
+    PartContent, Request, Sensitive,
+};
 
 /// How deep variables may use other variables: `a = "{{b}}"` is one level.
 /// Deeper nesting is an error rather than a stack overflow.
@@ -152,6 +155,8 @@ pub enum Field {
     Part(String),
     /// An auth field: `token`, `username`, `password`, `name`, `value`.
     Auth(&'static str),
+    /// An assert, by its place in the file, from 1.
+    Assert(usize),
     /// The value of another variable.
     Variable(String),
 }
@@ -166,6 +171,7 @@ impl fmt::Display for Field {
             Field::FormField(name) => write!(f, "form field `{name}`"),
             Field::Part(name) => write!(f, "part `{name}`"),
             Field::Auth(field) => write!(f, "auth `{field}`"),
+            Field::Assert(n) => write!(f, "assert {n}"),
             Field::Variable(name) => write!(f, "variable `{name}`"),
         }
     }
@@ -233,7 +239,7 @@ impl Error for ResolveError {}
 /// A request with every variable resolved: what `core` turns into a
 /// [`crate::PreparedRequest`]. Disabled params, fields and parts are left
 /// out (their variables are not resolved).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedRequest {
     pub method: Method,
     /// Without the query params.
@@ -245,6 +251,49 @@ pub struct ResolvedRequest {
     /// The auth that is sent: the request's own, or the one it inherits
     /// ([`Scope::inherited_auth`]).
     pub auth: ResolvedAuth,
+    /// In file order.
+    pub asserts: Vec<ResolvedAssert>,
+}
+
+/// An [`Assert`] with its variables resolved. If any of them held a secret,
+/// `Debug` prints `***`.
+#[derive(Clone, PartialEq)]
+pub struct ResolvedAssert {
+    assert: Assert,
+    /// The secrets in it.
+    secrets: Vec<Sensitive>,
+}
+
+impl ResolvedAssert {
+    /// The assert, for checking it; never for logs or history.
+    pub fn assert(&self) -> &Assert {
+        &self.assert
+    }
+
+    /// The secret values in it.
+    pub fn secrets(&self) -> &[Sensitive] {
+        &self.secrets
+    }
+}
+
+/// An assert with no variables.
+impl From<Assert> for ResolvedAssert {
+    fn from(assert: Assert) -> Self {
+        ResolvedAssert {
+            assert,
+            secrets: Vec::new(),
+        }
+    }
+}
+
+impl fmt::Debug for ResolvedAssert {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.secrets.is_empty() {
+            fmt::Debug::fmt(&self.assert, f)
+        } else {
+            f.write_str(HIDDEN)
+        }
+    }
 }
 
 /// [`Body`], resolved.
@@ -427,8 +476,8 @@ impl<'s, 'a> Resolver<'s, 'a> {
         template.map(|t| self.text(t, Field::Body)).transpose()
     }
 
-    /// Every string of `request` that is sent: URL, enabled params and
-    /// headers, body and auth.
+    /// Every string of `request` that is sent (URL, enabled params and
+    /// headers, body and auth) and those of its asserts.
     pub fn request(&mut self, request: &Request) -> Result<ResolvedRequest, ResolveError> {
         Ok(ResolvedRequest {
             method: request.method.clone(),
@@ -441,6 +490,55 @@ impl<'s, 'a> Resolver<'s, 'a> {
                 .map(|body| self.body(body))
                 .transpose()?,
             auth: self.auth(&request.auth)?,
+            asserts: request
+                .asserts
+                .iter()
+                .enumerate()
+                .map(|(i, assert)| self.assert(assert, Field::Assert(i + 1)))
+                .collect::<Result<_, _>>()?,
+        })
+    }
+
+    fn assert(&mut self, assert: &Assert, field: Field) -> Result<ResolvedAssert, ResolveError> {
+        // Collects the secrets of every text of the assert.
+        let mut all = Text::default();
+        let mut text = |template: &str| -> Result<String, ResolveError> {
+            let text = self.text(template, field.clone())?;
+            all.push_text(&text);
+            Ok(text.into_string())
+        };
+        let assert = match assert {
+            Assert::Status(_) | Assert::MaxDuration { .. } => assert.clone(),
+            Assert::Header { name, check } => Assert::Header {
+                name: text(name)?,
+                check: match check {
+                    HeaderCheck::Exists(exists) => HeaderCheck::Exists(*exists),
+                    HeaderCheck::Equals(value) => HeaderCheck::Equals(text(value)?),
+                    HeaderCheck::Contains(value) => HeaderCheck::Contains(text(value)?),
+                },
+            },
+            Assert::JsonPath { path, check } => Assert::JsonPath {
+                path: text(path)?,
+                check: match check {
+                    JsonCheck::Equals(value) => JsonCheck::Equals(assert_value(value, &mut text)?),
+                    JsonCheck::NotEquals(value) => {
+                        JsonCheck::NotEquals(assert_value(value, &mut text)?)
+                    }
+                    JsonCheck::Contains(value) => {
+                        JsonCheck::Contains(assert_value(value, &mut text)?)
+                    }
+                    JsonCheck::Exists(_)
+                    | JsonCheck::Gt(_)
+                    | JsonCheck::Ge(_)
+                    | JsonCheck::Lt(_)
+                    | JsonCheck::Le(_)
+                    | JsonCheck::Type(_) => check.clone(),
+                },
+            },
+        };
+        Ok(ResolvedAssert {
+            assert,
+            secrets: all.secrets,
         })
     }
 
@@ -534,7 +632,31 @@ impl<'s, 'a> Resolver<'s, 'a> {
     }
 }
 
-/// Resolves every string of `request` that is sent in `scope`.
+/// `value` with `text` applied to its strings, not to the keys of tables.
+fn assert_value(
+    value: &AssertValue,
+    text: &mut impl FnMut(&str) -> Result<String, ResolveError>,
+) -> Result<AssertValue, ResolveError> {
+    Ok(match value {
+        AssertValue::String(string) => AssertValue::String(text(string)?),
+        AssertValue::Number(_) | AssertValue::Boolean(_) => value.clone(),
+        AssertValue::Array(values) => AssertValue::Array(
+            values
+                .iter()
+                .map(|value| assert_value(value, text))
+                .collect::<Result<_, _>>()?,
+        ),
+        AssertValue::Table(table) => AssertValue::Table(
+            table
+                .iter()
+                .map(|(key, value)| Ok((key.clone(), assert_value(value, text)?)))
+                .collect::<Result<_, ResolveError>>()?,
+        ),
+    })
+}
+
+/// Resolves every string of `request` that is sent in `scope`, and its
+/// asserts.
 pub fn resolve_request(
     scope: &Scope<'_>,
     request: &Request,

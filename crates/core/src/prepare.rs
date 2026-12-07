@@ -23,7 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::http::{BodyChunk, PreparedRequest, Redaction, RequestBody, SendOptions};
 use crate::model::{ApiKeyLocation, Request, Sensitive};
 use crate::vars::{
-    HIDDEN, OnUnresolved, ResolveError, ResolvedAuth, ResolvedBody, ResolvedPart,
+    HIDDEN, OnUnresolved, ResolveError, ResolvedAssert, ResolvedAuth, ResolvedBody, ResolvedPart,
     ResolvedPartContent, ResolvedRequest, Scope, SecretStore, Text, resolve_request,
 };
 
@@ -140,6 +140,7 @@ fn prepare_with_boundary(
         headers,
         body,
         options,
+        asserts: resolved.asserts,
         redaction,
     }
 }
@@ -160,7 +161,8 @@ fn secrets_of(resolved: &ResolvedRequest) -> Vec<Sensitive> {
         ResolvedAuth::ApiKey { name, value, .. } => texts.extend([name, value]),
     }
     let mut secrets = Vec::new();
-    for secret in texts.into_iter().flat_map(Text::secrets) {
+    let asserts = resolved.asserts.iter().flat_map(ResolvedAssert::secrets);
+    for secret in texts.into_iter().flat_map(Text::secrets).chain(asserts) {
         if !secrets.contains(secret) {
             secrets.push(secret.clone());
         }
@@ -624,6 +626,7 @@ mod tests {
                 ],
                 body: RequestBody::default(),
                 options,
+                asserts: Vec::new(),
                 redaction: Redaction::default(),
             }
         );
@@ -653,6 +656,7 @@ mod tests {
             headers: headers.iter().map(|(n, v)| (text(n), text(v))).collect(),
             body: Some(body),
             auth: ResolvedAuth::None,
+            asserts: Vec::new(),
         };
         prepare_with_boundary(
             resolved,
@@ -769,6 +773,7 @@ mod tests {
                 headers: Vec::new(),
                 body: None,
                 auth: ResolvedAuth::None,
+                asserts: Vec::new(),
             },
             Path::new("root"),
             SendOptions::default(),
@@ -1021,6 +1026,7 @@ mod tests {
             headers: headers.iter().map(|(n, v)| (text(n), v.clone())).collect(),
             body: None,
             auth,
+            asserts: Vec::new(),
         };
         prepare_with_boundary(
             resolved,
@@ -1160,6 +1166,7 @@ mod tests {
                 username: text("ada"),
                 password: Text::secret("s3cr3t-password"),
             },
+            asserts: Vec::new(),
         };
         let prepared = prepare_with_boundary(
             resolved,

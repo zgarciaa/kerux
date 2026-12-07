@@ -20,6 +20,8 @@ flate2.workspace = true
 brotli-decompressor.workspace = true
 
 [dev-dependencies]
+# `asserts`: the asserts of examples/basic against bench-server.
+kerux-storage.workspace = true
 serde_json.workspace = true
 # Tests compress the bodies bench-server sends back (encoders included).
 flate2.workspace = true

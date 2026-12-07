@@ -28,4 +28,4 @@ equals = "POST"
 
 [[asserts]]
 jsonpath = "$.body"
-contains = "Ada Lovelace"
+contains = "{{user_name}}"

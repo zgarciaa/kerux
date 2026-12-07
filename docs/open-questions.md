@@ -9,7 +9,7 @@ working.
 
 ## Open
 
-The next question is Q31.
+The next question is Q32.
 
 ### Q28
 
@@ -260,3 +260,11 @@ milestone 9):* the header written by hand is sent and the auth adds none,
 whatever the case of the name, as a `Content-Type` header overrides a
 body's default. An API key in the query is always appended: repeated query
 params are valid.
+
+### Q31
+
+**Variables in asserts.** Spec v1 replaced `{{name}}` "in any string value"
+but its list left asserts out. *Answered 2026-12-07 (Phase 1 milestone 13):*
+they are replaced in every string of an assert: the header name, the
+JSONPath and the expected values. They are resolved with the rest of the
+request, so a name no scope defines is an error before anything is sent.
