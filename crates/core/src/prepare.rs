@@ -549,6 +549,7 @@ mod tests {
                 order: Vec::new(),
                 variables,
                 auth: Auth::None,
+                scripts: Default::default(),
             },
             revision: Revision::of(b""),
             items: vec![Item::Request(RequestEntry {
@@ -590,6 +591,7 @@ mod tests {
             variables: Variables::default(),
             auth: Auth::None,
             body: None,
+            scripts: Default::default(),
             asserts: Vec::new(),
         };
         let variables = [("base", "http://127.0.0.1:1"), ("term", "café & té")]
@@ -968,6 +970,7 @@ mod tests {
                 path: "files/{{name}}".into(),
                 content_type: None,
             }),
+            scripts: Default::default(),
             asserts: Vec::new(),
         };
         let variables = [("name", crate::model::Variable::Value("a.bin".into()))]
@@ -1255,6 +1258,7 @@ mod tests {
             variables: [("token", "s3cr3t-{{who}}")].into_iter().collect(),
             auth: Auth::Inherit,
             body: None,
+            scripts: Default::default(),
             asserts: Vec::new(),
         };
         let variables = [("who", crate::model::Variable::Value("ada".into()))]

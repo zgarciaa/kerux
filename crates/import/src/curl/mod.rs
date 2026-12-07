@@ -17,7 +17,7 @@ mod words;
 use std::fmt;
 
 use kerux_core::model::{
-    Auth, Body, Method, Param, Part, PartContent, Request, Sensitive, Variables,
+    Auth, Body, Method, Param, Part, PartContent, Request, Scripts, Sensitive, Variables,
 };
 use kerux_core::prepare::base64;
 use kerux_core::vars::{Piece, parse as pieces};
@@ -337,6 +337,7 @@ impl Command {
                 variables: Variables::default(),
                 auth,
                 body,
+                scripts: Scripts::default(),
                 asserts: Vec::new(),
             },
             warnings: self.warnings,

@@ -8,16 +8,16 @@
 //!   of indent, a trailing comma; empty arrays left out.
 //! - Defaults left out: `enabled = true`, `type = "inherit"` in folders and
 //!   requests, `type = "none"` in the collection, empty tables.
-//! - Basic strings on one line; `content` and a multi-line `description`
-//!   as a multi-line literal string, or a multi-line basic string when the
-//!   text cannot be one.
+//! - Basic strings on one line; `content`, scripts and a multi-line
+//!   `description` as a multi-line literal string, or a multi-line basic
+//!   string when the text cannot be one.
 
 use std::fmt::Write as _;
 
 use kerux_core::model::{
     ApiKeyLocation, Assert, AssertValue, Auth, Body, CollectionFile, Environment, FolderFile,
-    HeaderCheck, JsonCheck, JsonType, Number, Param, Part, PartContent, Request, StatusMatch,
-    Variable, VariableDecls, Variables,
+    HeaderCheck, JsonCheck, JsonType, Number, Param, Part, PartContent, Request, Scripts,
+    StatusMatch, Variable, VariableDecls, Variables,
 };
 use kerux_core::storage::FileRef;
 
@@ -45,8 +45,16 @@ pub fn key_order(file: FileRef<'_>) -> &'static [&'static str] {
             "order",
             "variables",
             "auth",
+            "scripts",
         ],
-        FileRef::Folder(_) => &["name", "description", "order", "variables", "auth"],
+        FileRef::Folder(_) => &[
+            "name",
+            "description",
+            "order",
+            "variables",
+            "auth",
+            "scripts",
+        ],
         FileRef::Request(_) => &[
             "name",
             "description",
@@ -57,6 +65,7 @@ pub fn key_order(file: FileRef<'_>) -> &'static [&'static str] {
             "variables",
             "auth",
             "body",
+            "scripts",
             "asserts",
         ],
         FileRef::Environment(_) => &["name", "variables"],
@@ -124,6 +133,7 @@ fn collection(out: &mut Out, file: &CollectionFile) {
     if file.auth != Auth::None {
         auth(out, &file.auth);
     }
+    scripts(out, &file.scripts);
 }
 
 fn folder(out: &mut Out, file: &FolderFile) {
@@ -138,6 +148,7 @@ fn folder(out: &mut Out, file: &FolderFile) {
     if file.auth != Auth::Inherit {
         auth(out, &file.auth);
     }
+    scripts(out, &file.scripts);
 }
 
 fn request(out: &mut Out, request: &Request) {
@@ -156,6 +167,7 @@ fn request(out: &mut Out, request: &Request) {
     if let Some(body) = &request.body {
         self::body(out, body);
     }
+    scripts(out, &request.scripts);
     for assert in &request.asserts {
         self::assert(out, assert);
     }
@@ -267,6 +279,19 @@ fn body(out: &mut Out, body: &Body) {
                 out.string("content_type", content_type);
             }
         }
+    }
+}
+
+fn scripts(out: &mut Out, scripts: &Scripts) {
+    if scripts.is_empty() {
+        return;
+    }
+    out.header("scripts", false);
+    if let Some(script) = &scripts.pre_request {
+        out.key("pre_request", &multiline(script));
+    }
+    if let Some(script) = &scripts.tests {
+        out.key("tests", &multiline(script));
     }
 }
 

@@ -15,6 +15,11 @@ const API_TOKEN: &str = "s3cr3t-token";
 const API_KEY: &str = "s3cr3t-key";
 const PASSWORD: &str = "s3cr3t-password";
 
+/// For `examples/basic`.
+const SCRIPTS_WARNING: &str =
+    "warning: this version does not run scripts: collection.toml and 2 more
+";
+
 struct Output {
     code: Option<i32>,
     stdout: String,
@@ -139,7 +144,7 @@ fn examples_basic_passes() {
         &examples_basic(),
         &["--env", "ci", "--var", &base_url(addr)],
     );
-    assert_eq!(out.stderr, "");
+    assert_eq!(out.stderr, SCRIPTS_WARNING);
     insta::assert_snapshot!("examples_basic", stable(&out.stdout, addr));
     assert_eq!(out.code, Some(0));
 }
@@ -295,7 +300,7 @@ fn junit_reports_examples_basic() {
     let base_url = base_url(addr);
     let args = ["--env", "ci", "--var", &base_url];
     let (out, xml) = kerux_junit("junit-basic", &examples_basic(), &args);
-    assert_eq!(out.stderr, "");
+    assert_eq!(out.stderr, SCRIPTS_WARNING);
     // The same output as without a report.
     insta::assert_snapshot!("examples_basic", stable(&out.stdout, addr));
     insta::assert_snapshot!("junit_examples_basic", stable_xml(&xml, addr));

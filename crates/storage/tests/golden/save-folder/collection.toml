@@ -24,3 +24,11 @@ timeout_ms = "5000"
 [auth]
 type = "bearer"
 token = "{{api_token}}"
+
+# Kept, and not run until Phase 3.
+[scripts]
+tests = '''
+pm.test("answers in time", () => {
+  pm.expect(pm.response.responseTime).to.be.below(5000);
+});
+'''

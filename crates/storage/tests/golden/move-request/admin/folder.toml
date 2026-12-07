@@ -17,3 +17,8 @@ type = "api_key"
 name = "X-Api-Key"
 value = "{{api_key}}"
 in = "header"
+
+[scripts]
+pre_request = '''
+pm.variables.set("area", "admin");
+'''

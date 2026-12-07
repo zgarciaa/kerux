@@ -65,6 +65,8 @@ pub struct CollectionFile {
     /// Inherited by every folder and request; never [`Auth::Inherit`].
     #[serde(default = "no_auth", deserialize_with = "collection_auth")]
     pub auth: Auth,
+    #[serde(default)]
+    pub scripts: Scripts,
 }
 
 fn no_auth() -> Auth {
@@ -95,6 +97,23 @@ pub struct FolderFile {
     pub variables: Variables,
     #[serde(default)]
     pub auth: Auth,
+    #[serde(default)]
+    pub scripts: Scripts,
+}
+
+/// `[scripts]` ([spec](../../../../docs/collection-format.md#scripts)):
+/// JavaScript that is kept and, until Phase 3, not run. Text, not templates.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scripts {
+    pub pre_request: Option<String>,
+    pub tests: Option<String>,
+}
+
+impl Scripts {
+    pub fn is_empty(&self) -> bool {
+        self.pre_request.is_none() && self.tests.is_none()
+    }
 }
 
 /// `environments/<slug>.toml`. Which one is active is local app state,
@@ -371,6 +390,7 @@ mod tests {
             variables: Variables::default(),
             auth,
             body: None,
+            scripts: Scripts::default(),
             asserts: Vec::new(),
         }
     }
@@ -403,6 +423,7 @@ mod tests {
                 auth: Auth::Bearer {
                     token: Sensitive::new("s3cr3t-collection-token"),
                 },
+                scripts: Default::default(),
             },
             revision: Revision::of(b""),
             items: vec![

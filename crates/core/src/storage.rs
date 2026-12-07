@@ -264,6 +264,7 @@ mod tests {
             variables: Variables::default(),
             auth: Auth::Inherit,
             body,
+            scripts: Default::default(),
             asserts: Vec::new(),
         }
     }

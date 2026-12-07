@@ -70,6 +70,7 @@ fn request(method: &str, path: &str, body: Body) -> Request {
         variables: Variables::default(),
         auth: Auth::None,
         body: Some(body),
+        scripts: Default::default(),
         asserts: Vec::new(),
     }
 }
@@ -92,6 +93,7 @@ fn prepare(request: Request, root: &Path, base: SocketAddr) -> PreparedRequest {
             .into_iter()
             .collect(),
             auth: Auth::None,
+            scripts: Default::default(),
         },
         revision: Revision::of(b""),
         items: vec![Item::Request(RequestEntry {

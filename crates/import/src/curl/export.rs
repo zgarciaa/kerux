@@ -4,8 +4,8 @@ use std::fmt;
 use std::path::Path;
 
 use kerux_core::model::{
-    ApiKeyLocation, Auth, Body, Method, Param, Part, PartContent, Request, SecretRef, Sensitive,
-    Variables,
+    ApiKeyLocation, Auth, Body, Method, Param, Part, PartContent, Request, Scripts, SecretRef,
+    Sensitive, Variables,
 };
 use kerux_core::prepare::encode_component;
 use kerux_core::vars::{
@@ -76,6 +76,7 @@ pub fn export(
 ) -> Result<String, ExportError> {
     // A name that only an assert uses is not needed.
     let mut request = Request {
+        scripts: Scripts::default(),
         asserts: Vec::new(),
         ..request.clone()
     };
@@ -226,6 +227,7 @@ fn literal(resolved: ResolvedRequest, root: &Path, hide: bool) -> Result<Request
                 content_type: content_type.map(text),
             }),
         },
+        scripts: Scripts::default(),
         asserts: Vec::new(),
     })
 }

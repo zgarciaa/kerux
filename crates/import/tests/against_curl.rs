@@ -91,6 +91,7 @@ fn collection(request: kerux_core::model::Request) -> Collection {
                 username: "collection".into(),
                 password: Default::default(),
             },
+            scripts: Default::default(),
         },
         revision: Revision::of(b""),
         items: vec![Item::Request(RequestEntry {
@@ -198,6 +199,7 @@ fn exported_commands_send_what_kerux_sends() {
         variables: Variables::default(),
         auth: Auth::Inherit,
         body: None,
+        scripts: Scripts::default(),
         asserts: Vec::new(),
     };
     let odd = "it's \\n \\{{x}} \"$HOME\" `id` !x\r\n\té 😀 %41 a=b&c;d,e+f \u{1b}";

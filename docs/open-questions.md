@@ -9,7 +9,7 @@ working.
 
 ## Open
 
-The next question is Q33.
+The next question is Q34.
 
 ### Q28
 
@@ -281,3 +281,15 @@ the keychain, `{{name}}` in the file). A `Cookie` header, or another header
 that may hold a key, cannot be told apart for certain: the user is asked.
 Phase 1 milestone 18 (the first importer that writes files) and Phase 2
 milestone 13 follow it.
+
+### Q33
+
+**Where scripts are kept before Phase 3.** Phase 1 milestone 18 keeps the
+scripts of a Postman collection "in the form spec v1 sets aside for Phase
+3", but spec v1 set none aside. *Answered 2026-12-07 (Phase 1 milestone
+18):* a `[scripts]` table with `pre_request` and `tests`, in the collection,
+folder and request files. It is added to spec v1, with no new `version`,
+because nothing has been released. Kerux keeps the scripts and does not run
+them until Phase 3; `kerux run` warns about them. TOML comments and separate
+`.js` files were the alternatives: the first would have to be parsed back,
+and the second would be left behind when a request is renamed or moved.
