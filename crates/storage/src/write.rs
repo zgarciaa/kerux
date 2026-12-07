@@ -98,6 +98,18 @@ pub(crate) fn create_dir(root: &Path, path: &str) -> Result<(), WriteError> {
     })
 }
 
+pub(crate) fn create_root(root: &Path) -> Result<(), WriteError> {
+    let path = root.display().to_string();
+    fs::create_dir_all(root).map_err(|err| io_err(&path, &err))?;
+    for entry in fs::read_dir(root).map_err(|err| io_err(&path, &err))? {
+        let name = entry.map_err(|err| io_err(&path, &err))?.file_name();
+        if !name.to_string_lossy().starts_with('.') {
+            return Err(WriteError::Exists { path });
+        }
+    }
+    Ok(())
+}
+
 /// [`Trash`] that deletes for good: the core commands' delete in tests and
 /// the CLI ([Q21](../../../docs/open-questions.md#q21)).
 #[derive(Clone, Copy, Debug, Default)]

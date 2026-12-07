@@ -130,6 +130,16 @@ impl Storage for Fake {
         state.log.push(format!("mkdir {path}"));
         Ok(())
     }
+
+    fn create_root(&self, root: &Path) -> Result<(), WriteError> {
+        if self.state.lock().unwrap().files.is_empty() {
+            Ok(())
+        } else {
+            Err(WriteError::Exists {
+                path: root.display().to_string(),
+            })
+        }
+    }
 }
 
 impl Trash for Fake {

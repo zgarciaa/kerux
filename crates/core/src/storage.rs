@@ -57,6 +57,12 @@ pub trait Storage: Send + Sync {
     /// Creates the directory `path`, whose parent exists:
     /// [`WriteError::Exists`] when the name is taken.
     fn create_dir(&self, root: &Path, path: &str) -> Result<(), WriteError>;
+
+    /// Makes `root` ready for a new collection, creating it and its parents
+    /// if they are missing. [`WriteError::Exists`] when it already holds
+    /// something, which would become part of the collection. Names that
+    /// start with `.` (`.git`) do not count.
+    fn create_root(&self, root: &Path) -> Result<(), WriteError>;
 }
 
 /// Where deleted requests and folders go. `kerux-storage` deletes them for
