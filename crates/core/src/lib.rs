@@ -14,6 +14,7 @@ pub mod http;
 pub mod model;
 pub mod prepare;
 mod redact;
+pub mod run;
 pub mod slug;
 pub mod storage;
 pub mod vars;
@@ -28,4 +29,5 @@ pub use http::{
     RequestHandle, Response, ResponseSize, SendOptions, Timings,
 };
 pub use prepare::{prepare, prepare_request};
+pub use run::{Run, RunError, RunOptions};
 pub use storage::{Expect, FileRef, OpenError, Storage, Trash, WriteError};
