@@ -1,0 +1,13 @@
+curl.exe ^"https://api.example.com/v1/users/7^" ^
+  --compressed ^
+  -X PUT ^
+  -H ^"Content-Type: application/json^" ^
+  -H ^"Authorization: Bearer example-token^" ^
+  -H ^"X-Path: C:^\^\tmp^\^\^" ^
+  --data-raw ^"^{^
+
+  ^\^"name^\^": ^\^"Jos^é ^😀^\^",^
+
+  ^\^"note^\^": ^\^"it's ^\^\^\^"100^%^\^\^\^" ^<b^>^&amp;^</b^> ^$HOME ^^ ^%^PATH^% ^!^\^"^
+
+^}^"

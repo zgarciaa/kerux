@@ -1,0 +1,6 @@
+curl 'https://example.com/upload' \
+  --compressed \
+  -X POST \
+  -H 'Content-Type: multipart/form-data; boundary=----geckoformboundary1a2b' \
+  --data-binary \
+  $'------geckoformboundary1a2b\r\nContent-Disposition: form-data; name="title"\r\n\r\nWeekly report\r\n------geckoformboundary1a2b--\r\n'
