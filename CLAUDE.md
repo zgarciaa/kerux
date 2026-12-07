@@ -23,9 +23,8 @@ window. Milestone 6 (large response viewer) done 2026-12-03: JSON line
 index in `core::view::json`, virtualized viewer; `large-json` within budget
 on Windows, RSS over on WSLg (its idle baseline already is). Milestone 7
 (collection format) done 2026-12-03: **TOML**, spec v1 in
-`docs/collection-format.md`, ADR 0001, `examples/basic/`. `script`,
-`import` and `cli` are still empty skeletons; `storage` has only the
-round-trip test. Milestone 8 (Gate 1) done 2026-12-03: **GPUI stays**
+`docs/collection-format.md`, ADR 0001, `examples/basic/`. `script`
+and `import` are still empty skeletons. Milestone 8 (Gate 1) done 2026-12-03: **GPUI stays**
 (`gpui-kit =0.12.0`); the idle budget line checks private memory, not RSS
 (16.2 MiB on Windows; WSLg over, lavapipe); CI green on Windows, Ubuntu
 and macOS. Phase 1 milestone 2 (measurement first) done 2026-12-03:
@@ -79,12 +78,18 @@ store in tests. Milestone 12 (history) done 2026-12-06:
 response repeats of it, `History` trait), `Redaction` carries the shown
 body and the secret values; `kerux_storage::SqliteHistory` (rusqlite
 bundled, one thread, `history.db` in the local data folder, 1,000 entries
-by default, 1 MiB of bodies each); nothing calls it yet (Q30 proposed: the
+by default, 1 MiB of bodies each); nothing calls it yet (Q30: the
 CLI does not). Milestone 13 (declarative asserts) done 2026-12-07:
 `kerux_core::asserts::check` gives a `TestResult` per assert (JSONPath with
 `serde_json_path`), secrets hidden through `kerux_core::redact`; asserts
 take variables (Q31) and travel resolved in `PreparedRequest::asserts`.
-Next: Phase 1 milestone 14 (CLI `run`); Phase 2 after Phase 1's exit.
+Milestone 14 (CLI `run`) done 2026-12-07: `kerux_core::run` (`Run::new`
+checks, `Run::execute` sends in order and emits `Event`s, each secret read
+once), `kerux run` with `clap` (exit codes 0, 1, 2; only the files a run
+needs have to load), `insta` snapshots in `crates/cli/tests/snapshots/`; a
+`--var` over a declared secret is hidden; no history (Q30); overhead vs
+curl 0.16 ms per request on Windows.
+Next: Phase 1 milestone 15 (CLI JUnit report); Phase 2 after Phase 1's exit.
 
 ## Hard rules
 
