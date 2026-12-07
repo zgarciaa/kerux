@@ -101,7 +101,13 @@ new dependency; `{{name}}` stays a variable, the auth is never `inherit`,
 credentials stay as text in memory, whatever saves them moves them to
 secrets first (Q32);
 `tests/against_curl.rs` compares with curl itself.
-Next: Phase 1 milestone 17 (export to cURL); Phase 2 after Phase 1's exit.
+Milestone 17 (export to cURL) done 2026-12-07: `kerux_import::curl::export`
+gives a bash command with `{{name}}` kept or resolved (`Names`) and secrets
+as `***` or included (`Secrets`; hidden ones are never read); the inherited
+auth is written out, there is no `-L`, and what curl cannot send is an
+`ExportError`; `tests/against_curl.rs` runs the commands with bash (Unix).
+Next: Phase 1 milestone 18 (import Postman v2.1); Phase 2 after Phase 1's
+exit.
 
 ## Hard rules
 
