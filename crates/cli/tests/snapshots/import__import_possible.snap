@@ -1,0 +1,7 @@
+---
+source: crates/cli/tests/import.rs
+expression: "out.stderr.replace(&file, \"<file>\")"
+---
+kerux: cannot import <file>: this text may be secret, and would be in the files:
+  R: header `Cookie`
+Say what to do with it: --possible-secrets move (to secrets) or keep (in the files)

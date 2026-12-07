@@ -14,6 +14,7 @@ publish = false
 # on unused path dependencies.
 kerux-core = { path = "crates/core" }
 kerux-http = { path = "crates/http" }
+kerux-import = { path = "crates/import" }
 kerux-storage = { path = "crates/storage" }
 # Dev-dependency only: `xtask::server` (bench-server) for the tests that need
 # a local HTTP server.
@@ -39,12 +40,12 @@ serde = { version = "1", default-features = false, features = ["std", "derive"] 
 # features: no new package and no new data in the binaries.
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 
-# The command line of `kerux` (kerux-cli): the builder API, without color or
 # The random `id` of a new collection (kerux-core). Already in the tree
 # through GPUI and the Linux keychain, same version; new in the `kerux`
 # binary on Windows and macOS (approved 2026-12-07).
 getrandom = { version = "0.4", default-features = false }
 
+# The command line of `kerux` (kerux-cli): the builder API, without color or
 # derive. Already in the tree through GPUI: no new package. insta compares
 # its output with the snapshots in `tests/snapshots/`: dev-only, one package
 # without its default features (approved 2026-12-07).

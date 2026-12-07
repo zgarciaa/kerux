@@ -4199,6 +4199,7 @@ dependencies = [
  "insta",
  "kerux-core",
  "kerux-http",
+ "kerux-import",
  "kerux-storage",
  "xtask",
 ]
@@ -4207,8 +4208,8 @@ dependencies = [
 name = "kerux-core"
 version = "0.0.0"
 dependencies = [
- "icu_normalizer",
  "getrandom 0.4.3",
+ "icu_normalizer",
  "serde",
  "serde_json",
  "serde_json_path",

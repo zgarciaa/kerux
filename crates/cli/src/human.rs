@@ -105,7 +105,7 @@ impl Reporter {
     }
 }
 
-fn count(n: usize, what: &str) -> String {
+pub fn count(n: usize, what: &str) -> String {
     let plural = if n == 1 { "" } else { "s" };
     format!("{n} {what}{plural}")
 }
@@ -116,7 +116,7 @@ fn millis(duration: Duration) -> String {
 
 /// Writes to stdout. A reader that closed it (`kerux run | head`) does not
 /// stop the run: its exit code still counts.
-fn print(text: &str) {
+pub fn print(text: &str) {
     let mut stdout = io::stdout().lock();
     let _ = stdout
         .write_all(text.as_bytes())
