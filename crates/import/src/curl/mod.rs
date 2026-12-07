@@ -1,4 +1,5 @@
 //! Imports a `curl` command: [`parse`] gives the [`Request`] it sends.
+//! [`export`] is the way back.
 //!
 //! The command's text is read as Kerux templates, so `{{name}}` in it is a
 //! variable. Text that was percent-encoded is literal: `%7B%7Bname%7D%7D`
@@ -8,6 +9,7 @@
 //! [Q32](../../../../docs/open-questions.md#q32) before saving one. Warnings
 //! name options and files, never the value of a header or a credential.
 
+mod export;
 mod form;
 mod options;
 mod words;
@@ -22,6 +24,8 @@ use kerux_core::vars::{Piece, parse as pieces};
 
 use crate::template::{Template, decode, encode, form_fields, literal, query_params};
 use options::Arg;
+
+pub use export::{ExportError, Names, Secrets, export};
 
 const JSON: &str = "application/json";
 const XML: &str = "application/xml";
