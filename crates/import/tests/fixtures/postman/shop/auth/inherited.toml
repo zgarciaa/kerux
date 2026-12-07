@@ -1,0 +1,3 @@
+name = "Inherited"
+method = "GET"
+url = "{{base_url}}/echo"

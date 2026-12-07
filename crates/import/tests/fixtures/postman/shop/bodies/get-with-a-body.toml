@@ -1,0 +1,8 @@
+name = "GET with a body"
+method = "GET"
+url = "{{base_url}}/echo"
+
+[body]
+type = "text"
+content = '''
+sent'''

@@ -1,0 +1,3 @@
+name = "GET without its body"
+method = "GET"
+url = "{{base_url}}/echo"

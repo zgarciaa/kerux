@@ -22,17 +22,11 @@ use kerux_core::model::{
 use kerux_core::prepare::base64;
 use kerux_core::vars::{Piece, parse as pieces};
 
-use crate::template::{Template, decode, encode, form_fields, literal, query_params};
+use crate::media::{self, BINARY, FORM, JSON, Kind, MULTIPART, TEXT, XML};
+use crate::template::{Template, encode, form_fields, literal, query_params, take_userinfo};
 use options::Arg;
 
 pub use export::{ExportError, Names, Secrets, export};
-
-const JSON: &str = "application/json";
-const XML: &str = "application/xml";
-const FORM: &str = "application/x-www-form-urlencoded";
-const MULTIPART: &str = "multipart/form-data";
-const TEXT: &str = "text/plain; charset=utf-8";
-const BINARY: &str = "application/octet-stream";
 
 /// An imported command.
 #[derive(Clone, Debug, PartialEq)]
@@ -378,18 +372,7 @@ impl Command {
         if !has_scheme && !url.starts_with("{{") {
             url.insert_str(0, "http://");
         }
-        let mut auth = None;
-        if let Some((scheme, rest)) = url.split_once("://") {
-            let authority = &rest[..rest.find(['/', '?']).unwrap_or(rest.len())];
-            if let Some((userinfo, _)) = authority.rsplit_once('@') {
-                let (name, password) = userinfo.split_once(':').unwrap_or((userinfo, ""));
-                if let (Some(name), Some(password)) = (decode(name, false), decode(password, false))
-                {
-                    auth = Some(basic(name, password));
-                    url = format!("{scheme}://{}", &rest[userinfo.len() + 1..]);
-                }
-            }
-        }
+        let auth = take_userinfo(&mut url).map(|(name, password)| basic(name, password));
 
         let mut query = Vec::new();
         if let Some((base, text)) = url.split_once('?') {
@@ -506,22 +489,22 @@ impl Command {
         }
 
         let content = self.data.take()?;
-        let essence = content_type.as_deref().unwrap_or_default();
-        let essence = essence.split(';').next().unwrap_or_default();
-        let essence = essence.trim().to_ascii_lowercase();
-        if essence == JSON || essence.ends_with("+json") {
-            self.drop_type(JSON);
-            return Some(Body::Json { content });
-        }
-        if essence == XML || essence == "text/xml" || essence.ends_with("+xml") {
-            self.drop_type(XML);
-            return Some(Body::Xml { content });
-        }
-        if essence == FORM
-            && let Some(fields) = form_fields(&content)
-        {
-            self.drop_type(FORM);
-            return Some(Body::Form { fields });
+        match media::kind(content_type.as_deref().unwrap_or_default()) {
+            Kind::Json => {
+                self.drop_type(JSON);
+                return Some(Body::Json { content });
+            }
+            Kind::Xml => {
+                self.drop_type(XML);
+                return Some(Body::Xml { content });
+            }
+            Kind::Form => {
+                if let Some(fields) = form_fields(&content) {
+                    self.drop_type(FORM);
+                    return Some(Body::Form { fields });
+                }
+            }
+            Kind::Other => {}
         }
         Some(Body::Text {
             content,

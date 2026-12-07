@@ -1,0 +1,11 @@
+name = "Bodies"
+order = [
+  "xml.toml",
+  "text.toml",
+  "form.toml",
+  "multipart.toml",
+  "file.toml",
+  "graphql.toml",
+  "get-with-a-body.toml",
+  "get-without-its-body.toml",
+]

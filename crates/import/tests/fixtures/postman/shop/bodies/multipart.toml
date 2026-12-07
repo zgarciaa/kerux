@@ -1,0 +1,13 @@
+name = "Multipart"
+method = "POST"
+url = "{{base_url}}/echo"
+
+[body]
+type = "multipart"
+parts = [
+  { name = "title", value = "Report" },
+  { name = "meta", value = "{}", content_type = "application/json" },
+  { name = "files", file = "files/a.txt", enabled = false },
+  { name = "files", file = "C:/Users/ada/b.txt", enabled = false },
+  { name = "report", file = "", enabled = false },
+]

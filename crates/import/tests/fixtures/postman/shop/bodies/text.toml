@@ -1,0 +1,9 @@
+name = "Text"
+method = "POST"
+url = "{{base_url}}/echo"
+
+[body]
+type = "text"
+content = '''
+two
+lines'''
