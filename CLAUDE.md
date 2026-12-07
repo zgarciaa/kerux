@@ -80,8 +80,11 @@ response repeats of it, `History` trait), `Redaction` carries the shown
 body and the secret values; `kerux_storage::SqliteHistory` (rusqlite
 bundled, one thread, `history.db` in the local data folder, 1,000 entries
 by default, 1 MiB of bodies each); nothing calls it yet (Q30 proposed: the
-CLI does not). Next: Phase 1 milestone 13 (declarative asserts); Phase 2
-after Phase 1's exit.
+CLI does not). Milestone 13 (declarative asserts) done 2026-12-07:
+`kerux_core::asserts::check` gives a `TestResult` per assert (JSONPath with
+`serde_json_path`), secrets hidden through `kerux_core::redact`; asserts
+take variables (Q31) and travel resolved in `PreparedRequest::asserts`.
+Next: Phase 1 milestone 14 (CLI `run`); Phase 2 after Phase 1's exit.
 
 ## Hard rules
 

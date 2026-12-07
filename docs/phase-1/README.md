@@ -46,7 +46,7 @@ Out of scope: the GUI (Phase 2); JS scripts, OAuth2 and client certificates
 | 10 | [Response model](m10-response.md) | M | core, http | | Done 2026-12-05 |
 | 11 | [Secrets in the keychain](m11-secrets.md) | M | storage, core | | Done 2026-12-06 |
 | 12 | [History in SQLite](m12-history.md) | M | storage | | Done 2026-12-06 |
-| 13 | [Declarative asserts](m13-asserts.md) | M | core | ✓ | Proposed |
+| 13 | [Declarative asserts](m13-asserts.md) | M | core | ✓ | Done 2026-12-07 |
 | 14 | [CLI `run`](m14-cli-run.md) | M | cli | ✓ | Proposed |
 | 15 | [CLI JUnit report](m15-cli-junit.md) | S | cli | ✓ | Proposed |
 | 16 | [Import cURL](m16-import-curl.md) | M | import | ✓ | Proposed |
