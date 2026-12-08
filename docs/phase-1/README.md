@@ -1,6 +1,6 @@
 # Phase 1 — Core and CLI
 
-Proposed 2026-12-01. Scope, budget and the other phases are in the
+Proposed 2026-12-01, done 2026-12-07. Scope, budget and the other phases are in the
 [roadmap](../ROADMAP.md). Estimate: 2–3 weeks part-time (re-estimated at Gate 1; was 4–6).
 
 The engine, with no UI: the collection model, variables with inheritance,
@@ -52,7 +52,7 @@ Out of scope: the GUI (Phase 2); JS scripts, OAuth2 and client certificates
 | 16 | [Import cURL](m16-import-curl.md) | M | import | ✓ | Done 2026-12-07 |
 | 17 | [Export to cURL](m17-export-curl.md) | S | import | ✓ | Done 2026-12-07 |
 | 18 | [Import Postman v2.1](m18-import-postman.md) | M | import | ✓ | Done 2026-12-07 |
-| 19 | [Exit round](m19-exit.md) | S | — | | Proposed |
+| 19 | [Exit round](m19-exit.md) | S | — | | Done 2026-12-07 |
 
 Dependencies: 3 → 4; 3 → 5 → 6; 5 → 11; 3 → 7 → 8 → 9 → 10; 10 → 12;
 4 + 10 → 13 → 14 → 15; 3 → 16 → 17; 3 + 6 → 18. Milestone 2 only needs
@@ -69,7 +69,7 @@ Phase 0's `bench-server`. Critical path: 3 → 4 → 5 → 7 → 8 → 10 → 13
 
 ## Exit criteria
 
-- `kerux run examples/basic --reporter junit --output report.xml`
+- `kerux run examples/basic --env ci --reporter junit --output report.xml`
   passes on the Windows, Linux and macOS runners against `bench-server`, and
   the report is uploaded as a CI artifact.
 - `perf-bench --scenario cli-overhead` < 5 ms per request.

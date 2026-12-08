@@ -12,9 +12,22 @@ collections in CI.
   published with every release.
 - **One engine** for the GUI and the CLI.
 
-Status: **Phase 0 done** (feasibility spike): GPUI kept at Gate 1. Nothing
-usable yet. See
-[docs/ROADMAP.md](docs/ROADMAP.md) and [docs/phase-0/](docs/phase-0/README.md).
+Status: **Phase 1 done** (core and CLI). `kerux` runs collections and
+imports them from Postman; the desktop app is next. There are no releases
+yet. See [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Running a collection
+
+```sh
+cargo run -p kerux-cli -- run <collection> --env <name>
+cargo run -p kerux-cli -- run <collection> --reporter junit --output report.xml
+cargo run -p kerux-cli -- import postman <export.json> <new-folder>
+```
+
+`run` exits with 1 when an assert or a request fails, and with 2 on bad
+input. [examples/basic/](examples/basic/README.md) is a collection to try.
+The files are described in
+[docs/collection-format.md](docs/collection-format.md).
 
 ## Building
 

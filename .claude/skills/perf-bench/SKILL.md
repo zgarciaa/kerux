@@ -33,6 +33,7 @@ $env:KERUX_BENCH_RUNTIME = "multi-thread"      # bench mode only: engine runtime
 cargo xtask perf-bench --scenario large-json   # P0 m6: 10 MB JSON, RSS and frames
 cargo xtask perf-bench --scenario cli-overhead # P1 m14: `kerux run` per request vs curl, < 5 ms
 cargo xtask perf-bench --scenario cli-overhead --runs 10
+cargo xtask perf-bench --scenario cli-memory   # P1 m19: peak RSS of `kerux run examples/basic`, recorded
 cargo xtask perf-bench --scenario load-collection  # P1 m5: load a generated 1,000-request collection, < 200 ms
 cargo xtask perf-bench --scenario collection   # P2 m2: idle with a 500-request collection
 cargo xtask perf-bench --scenario typing       # P2 m2: key -> frame p50 / p95 / max
@@ -88,6 +89,10 @@ generates a collection of 1,000 copies of `GET /echo`
 (`xtask::fixtures::copies`) in `<target>/perf/`, and times whole processes,
 curl and `kerux run` in turns, after one warm-up of each. The run fails if
 a response is not a `200` or either side opens more than one connection.
+
+`cli-memory` launches no window: it runs `kerux run examples/basic --env ci`
+against bench-server and reads the peak RSS of the process (Peak Working Set
+on Windows; on Linux the last `VmHWM` before it exits). No budget line.
 
 `load-collection` launches no window: it generates a collection of 1,000
 requests (`xtask::fixtures::collection`, 20 folders of 50) in

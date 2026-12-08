@@ -157,6 +157,14 @@ Most of the Windows RSS is shared system and GPU-driver pages, and iced
 memory (16.2 MiB on Windows). Results and the decision:
 [milestone 8](phase-0/m08-gate.md).
 
-### Phase 1 — can start
+### Phase 1 — done 2026-12-07
 
-Phase 0 milestones 5 and 7 are done ([Q3](open-questions.md#q3)).
+Design and milestones: [phase-1/](phase-1/README.md). `kerux run` passes
+`examples/basic` on the three CI runners, with a JUnit report, and adds
+0.1 ms per request over curl on Windows. Results:
+[milestone 19](phase-1/m19-exit.md).
+
+### Phase 2 — can start
+
+Gate 1 and Phase 1's exit are done. Milestones:
+[phase-2/](phase-2/README.md).
