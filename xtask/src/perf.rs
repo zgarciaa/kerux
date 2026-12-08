@@ -12,7 +12,7 @@
 //! `load-collection`, which times `kerux-storage` loading a generated
 //! collection.
 
-mod app;
+pub mod app;
 mod budget;
 mod mem;
 mod overhead;
@@ -263,7 +263,7 @@ fn run(options: &Options) -> Result<Report, String> {
     }
     let mut report = Report::new(scenario);
     report.notes.push(format!("binary: {}", gui.display()));
-    let data = data_dir(&target, scenario)?;
+    let data = data_dir(&target, scenario.name())?;
     match scenario {
         Scenario::Idle => idle(&gui, &data, options.idle, &mut report)?,
         Scenario::Startup => {
@@ -290,7 +290,7 @@ fn run(options: &Options) -> Result<Report, String> {
     Ok(report)
 }
 
-fn cargo() -> Command {
+pub fn cargo() -> Command {
     Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
 }
 
@@ -310,7 +310,7 @@ fn build_release(packages: &[&str]) -> Result<(), String> {
 }
 
 /// Cargo's target directory (honours `CARGO_TARGET_DIR`).
-fn target_dir() -> Result<PathBuf, String> {
+pub fn target_dir() -> Result<PathBuf, String> {
     let out = cargo()
         .args(["metadata", "--format-version", "1", "--no-deps"])
         .output()
@@ -327,12 +327,10 @@ fn target_dir() -> Result<PathBuf, String> {
 }
 
 /// An empty folder for the app's settings, state and history in this run:
-/// `<target>/perf/data-<scenario>`. A scenario starts from a first launch and
+/// `<target>/perf/data-<name>`. A scenario starts from a first launch and
 /// never reads or changes the user's own files.
-fn data_dir(target: &Path, scenario: Scenario) -> Result<PathBuf, String> {
-    let dir = target
-        .join("perf")
-        .join(format!("data-{}", scenario.name()));
+pub fn data_dir(target: &Path, name: &str) -> Result<PathBuf, String> {
+    let dir = target.join("perf").join(format!("data-{name}"));
     let empty = || {
         if dir.exists() {
             std::fs::remove_dir_all(&dir)?;
@@ -366,8 +364,13 @@ fn platform() -> String {
 
 /// Launches the app and waits for its first usable frame.
 fn launch(gui: &Path, data: &Path) -> Result<(BenchApp, u64), String> {
-    let mut app = BenchApp::launch(gui, data)
+    let app = BenchApp::launch(gui, data)
         .map_err(|err| format!("cannot launch {}: {err}", gui.display()))?;
+    with_first_frame(app)
+}
+
+/// The app once its first usable frame is shown, and when that was.
+pub fn with_first_frame(mut app: BenchApp) -> Result<(BenchApp, u64), String> {
     match app.first_frame_ms() {
         Ok(ms) => Ok((app, ms)),
         Err(why) => {

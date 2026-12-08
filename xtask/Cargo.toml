@@ -1,6 +1,6 @@
 [package]
 name = "xtask"
-description = "Kerux project tasks: arch-check, perf-bench, bench-server, fixtures"
+description = "Kerux project tasks: arch-check, perf-bench, screenshot, bench-server, fixtures"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,10 +14,16 @@ tokio = { workspace = true, features = ["io-util", "time"] }
 hyper.workspace = true
 hyper-util.workspace = true
 http-body-util.workspace = true
+# `screenshot`: the PNG's compression and checksum.
+flate2.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_Xps",
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
 ] }
