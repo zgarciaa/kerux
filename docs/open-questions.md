@@ -25,19 +25,6 @@ exchange (redirects and the body included), and redirects followed up to
 setting in the file waits for spec v2 and for users asking. Blocks: nothing
 (milestone 7 is built on this answer; changing the defaults is one line).
 
-### Q34
-
-**What an unsaved tab keeps across a restart.** Phase 2 milestone 3 restores
-the open tabs, and an unsaved request can have a credential typed in it.
-*Proposed (2026-12-08, followed by milestone 3):* the method and the URL as
-typed (`{{name}}` stays a name), without the `user:password@` a URL can
-carry. They go in `state.toml` in the config folder, which on Unix only its
-owner can read. A key typed in the query (`?api_key=…`) is kept, because it
-cannot be told apart from any other param. The alternatives are to drop the
-whole query, or to keep no unsaved tab. Headers, bodies and auth of unsaved
-requests come with milestones 6 to 8, which have to settle them here first.
-Blocks: nothing.
-
 ## Answered
 
 ### Q1
@@ -306,3 +293,21 @@ because nothing has been released. Kerux keeps the scripts and does not run
 them until Phase 3; `kerux run` warns about them. TOML comments and separate
 `.js` files were the alternatives: the first would have to be parsed back,
 and the second would be left behind when a request is renamed or moved.
+
+### Q34
+
+**What an unsaved tab keeps across a restart.** Phase 2 milestone 3 restores
+the open tabs, and an unsaved request can have a credential typed in it.
+*Answered 2026-12-08 (Phase 2 milestone 3):* the method and the URL as typed,
+without the text that may be a secret. The `user:password@` of a URL is
+dropped, and a param of the query or the fragment whose name may be a
+secret's (`api_key`, `token`; the names the Postman import asks about, Q32)
+keeps its name and loses its value. What is only variables stays:
+`{{name}}` is a reference. The name is a guess: `?key=color` comes back
+empty, and a key in `?x=…` is kept. The tabs go in `state.toml` in the config
+folder, which on Unix only its owner can read. Dropping the whole query would
+lose filters and pages, and keeping no unsaved tab would lose work. When
+milestones 6 to 8 add the rest of an unsaved request, headers and form fields
+follow the same rule and an auth keeps only its `{{name}}` references, never
+a literal credential. A free-text body (JSON, XML) has no names to go by: the
+milestone that adds it settles it here first.

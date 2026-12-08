@@ -127,7 +127,7 @@ Milestone 3 (app shell and themes) done 2026-12-08: `Shell` (title bar,
 sidebar, tabs), own dividers (`split.rs`), palettes in `theme.rs` checked
 against WCAG AA; `kerux_core::app` (`Settings`, `State`),
 `kerux_core::view::tabs`, `kerux_storage::AppFiles` (`settings.toml`, the
-user's; `state.toml`, Kerux's, without URL passwords, Q34 proposed), saved
+user's; `state.toml`, Kerux's, without what may be a secret in a URL, Q34), saved
 through the GUI's `Store`; `cargo xtask screenshot`; startup on Windows is
 about 15 ms slower and still over budget; WSLg not run yet.
 Next: Phase 2 milestone 4.
