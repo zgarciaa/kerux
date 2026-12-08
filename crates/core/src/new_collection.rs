@@ -611,7 +611,7 @@ fn is_distinct(value: &str) -> bool {
 }
 
 /// Whether something with this name may hold a secret.
-fn is_possible_name(name: &str) -> bool {
+pub(crate) fn is_possible_name(name: &str) -> bool {
     const WHOLE: &[&str] = &[
         "auth",
         "cookie",

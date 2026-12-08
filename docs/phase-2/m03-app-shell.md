@@ -93,7 +93,8 @@ compositor is not known to offer a capture protocol.
   dividers, last collection) is Kerux's. The last collection is state, not a
   setting; milestone 4 writes it.
 - **Unsaved tabs** keep their method and URL, without the password a URL can
-  carry: [Q34](../open-questions.md#q34), proposed.
+  carry and without the value of a param named like a secret (`api_key`):
+  [Q34](../open-questions.md#q34).
 - **Dividers of our own.** gpui-component's panels keep pixels and need a
   second frame to settle; the state keeps the editor's share of the tab.
 - **The title bar is ours** on every platform: the system's follows the OS

@@ -2,9 +2,12 @@
 //! [`State`] of the window. Both live in the platform's config folder, never
 //! in a collection (Q20); `kerux-storage` reads and writes the files.
 
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 
 use serde::Deserialize;
+
+use crate::new_collection::is_possible_name;
+use crate::vars::{Piece, parse};
 
 /// The smallest and largest [`Settings::font_size`] the app uses.
 pub const FONT_SIZES: RangeInclusive<u16> = 10..=24;
@@ -119,17 +122,61 @@ pub struct Draft {
 
 impl Draft {
     /// What is kept of a draft: its method and its URL as typed (`{{name}}`
-    /// stays a name), without the user and password a URL can carry (Q34).
+    /// stays a name), without the text that may be a secret
+    /// ([Q34](../../../docs/open-questions.md#q34)): the `user:password@` and
+    /// the value of a param with a name like `api_key`.
     pub fn new(method: &str, url: &str) -> Self {
         Draft {
             method: method.to_owned(),
-            url: without_userinfo(url),
+            url: without_secrets(url),
         }
     }
 }
 
+/// `url` without the text that may be a secret; what is only variables stays.
+fn without_secrets(url: &str) -> String {
+    let url = match userinfo(url) {
+        Some(range) if !is_only_variables(&url[range.start..range.end - 1]) => {
+            without_userinfo(url)
+        }
+        _ => url.to_owned(),
+    };
+    let (base, params) = url.split_at(url.find(['?', '#']).unwrap_or(url.len()));
+    let mut out = base.to_owned();
+    // A fragment can have params too: `#access_token=...`.
+    for param in params.split_inclusive(['&', '#']) {
+        let end = param.find(['&', '#']).unwrap_or(param.len());
+        match param[..end].find('=') {
+            Some(at)
+                if is_possible_name(&param[..at]) && !is_only_variables(&param[at + 1..end]) =>
+            {
+                out.push_str(&param[..=at]);
+                out.push_str(&param[end..]);
+            }
+            _ => out.push_str(param),
+        }
+    }
+    out
+}
+
+/// Whether `template` has no text of its own, but for the `:` between a user
+/// and a password.
+fn is_only_variables(template: &str) -> bool {
+    parse(template)
+        .iter()
+        .all(|(_, piece)| matches!(piece, Piece::Variable(_) | Piece::Text(":")))
+}
+
 /// `url` without its `user:password@`.
 pub fn without_userinfo(url: &str) -> String {
+    match userinfo(url) {
+        Some(range) => format!("{}{}", &url[..range.start], &url[range.end..]),
+        None => url.to_owned(),
+    }
+}
+
+/// Where the `user:password@` of `url` is, with its `@`.
+fn userinfo(url: &str) -> Option<Range<usize>> {
     // The first `/` is the scheme's only if it is the first of `//`: a later
     // `://` belongs to a path or a query.
     let start = match url.find(['/', '?', '#']) {
@@ -137,10 +184,7 @@ pub fn without_userinfo(url: &str) -> String {
         _ => 0,
     };
     let authority = url[start..].split(['/', '?', '#']).next().unwrap_or("");
-    match authority.rfind('@') {
-        Some(at) => format!("{}{}", &url[..start], &url[start + at + 1..]),
-        None => url.to_owned(),
-    }
+    authority.rfind('@').map(|at| start..start + at + 1)
 }
 
 #[cfg(test)]
@@ -148,7 +192,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn drafts_drop_the_userinfo_only() {
+    fn drafts_drop_the_userinfo() {
         let kept = |url| Draft::new("GET", url).url;
         assert_eq!(kept("https://ana:s3cret@host/a?b=1"), "https://host/a?b=1");
         assert_eq!(kept("ana:p@ss@host:8080"), "host:8080");
@@ -161,6 +205,41 @@ mod tests {
             "https://host/@ana",
             "https://host?next=http://a@b",
             "host?next=http://a@b",
+            "https://{{user}}:{{password}}@host/a",
+        ] {
+            assert_eq!(kept(url), url);
+        }
+        assert_eq!(kept("https://ana:{{password}}@host"), "https://host");
+        assert_eq!(kept(r"https://\{{user}}@host"), "https://host");
+    }
+
+    #[test]
+    fn drafts_drop_the_params_that_may_be_secrets() {
+        let kept = |url| Draft::new("GET", url).url;
+        for (url, left) in [
+            ("host?api_key=abc123&page=2", "host?api_key=&page=2"),
+            (
+                "host?page=2&X-Amz-Signature=a=b?c#top",
+                "host?page=2&X-Amz-Signature=#top",
+            ),
+            ("{{base}}?token=abc{{id}}", "{{base}}?token="),
+            ("host?token=!!", "host?token="),
+            (
+                "host/cb#access_token=abc&state=1",
+                "host/cb#access_token=&state=1",
+            ),
+            (
+                "https://ana:pw@host?password=ñ&q=ñ",
+                "https://host?password=&q=ñ",
+            ),
+        ] {
+            assert_eq!(kept(url), left);
+        }
+        for url in [
+            "host?api_key={{key}}&page=2",
+            "host?token&token=&&q=1",
+            "host/token=a?token_type=bearer&max_tokens=5",
+            "host?",
         ] {
             assert_eq!(kept(url), url);
         }
