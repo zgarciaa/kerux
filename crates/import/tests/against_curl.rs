@@ -179,7 +179,7 @@ fn imported_commands_send_what_curl_sends() {
 #[test]
 fn exported_commands_send_what_kerux_sends() {
     use kerux_core::model::{
-        ApiKeyLocation, Body, Method, Param, Part, PartContent, Request, Sensitive,
+        ApiKeyLocation, Body, Method, Param, Part, PartContent, Request, Scripts, Sensitive,
     };
     use kerux_import::curl::{Names, Secrets, export};
 
