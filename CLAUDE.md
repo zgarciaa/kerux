@@ -113,7 +113,11 @@ empty folder after `NewCollection::move_secrets` turned its credentials into
 secrets (Q32); `kerux import postman` with `--possible-secrets move|keep`
 and `--no-keychain` (always in tests). Spec v1 has `[scripts]` (Q33): kept,
 not run until Phase 3, `kerux run` warns.
-Next: Phase 1 milestone 19 (exit round); Phase 2 after Phase 1's exit.
+Milestone 19 (exit round) done 2026-12-07, and with it **Phase 1**:
+`check.yml` runs `examples/basic` with the CLI and uploads the JUnit report;
+loading or saving a literal credential in an `[auth]` gives a warning
+(`kerux_core::storage::auth_warning`); `perf-bench --scenario cli-memory`.
+Next: Phase 2 milestone 2.
 
 ## Hard rules
 
@@ -178,7 +182,8 @@ cargo xtask perf-bench --scenario cancel     # [P0 m5]
 cargo xtask perf-bench --scenario large-json # [P0 m6] 10 MB JSON
 cargo xtask perf-bench --scenario cli-overhead   # [P1 m2] vs curl
 cargo xtask perf-bench --scenario load-collection   # [P1 m5] 1,000 requests from disk
-cargo run -p kerux-cli -- run examples/basic # [P1 m14] the `kerux` binary; `--reporter junit --output report.xml` [P1 m15]
+cargo xtask perf-bench --scenario cli-memory     # [P1 m19] peak RSS of `kerux run examples/basic`
+cargo run -p kerux-cli -- run examples/basic --env ci # [P1 m14] the `kerux` binary (secrets: examples/basic/README.md); `--reporter junit --output report.xml` [P1 m15]
 cargo run -p kerux-cli -- import postman c.json new-folder   # [P1 m18]
 cargo xtask screenshot                       # [P2 m3] window captures per theme and scale
 ```
