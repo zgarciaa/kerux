@@ -7,8 +7,9 @@
 //! samples its memory and prints the result against the budget. It exits 1
 //! when a value is over budget. Ops the app does not answer yet are reported
 //! as `skipped`, never as failures. `cli-overhead` launches no window: it
-//! times curl and `kerux run` against bench-server. `load-collection`
-//! launches no window either: it times `kerux-storage` loading a generated
+//! times curl and `kerux run` against bench-server. Neither do `cli-memory`,
+//! which reads the peak RSS of `kerux run` over `examples/basic`, and
+//! `load-collection`, which times `kerux-storage` loading a generated
 //! collection.
 
 mod app;
@@ -17,7 +18,7 @@ mod mem;
 mod overhead;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -35,13 +36,14 @@ scenarios:
   cancel       a request to /hang is cancelled (Phase 0 milestone 5)
   large-json   a 10 MB JSON response opens and scrolls (Phase 0 milestone 6)
   cli-overhead per request, `kerux run` vs curl, 1,000 requests to /echo (Phase 1 milestone 14)
+  cli-memory   peak RSS of `kerux run examples/basic` (Phase 1 milestone 19)
   load-collection  loading a generated 1,000-request collection (Phase 1 milestone 5)
 
 options:
   --no-build      reuse the release binaries already built
   --runs <n>      launches for `startup` (default 20), timed runs for
-                  `cli-overhead` (default 5) and `load-collection` (default
-                  20); one more, uncounted, warms up
+                  `cli-overhead` and `cli-memory` (default 5) and
+                  `load-collection` (default 20); one more, uncounted, warms up
   --idle-secs <s> seconds without input before the idle sample (default 30)
 
 Exit code 1: a value is over budget (or the app could not be measured).";
@@ -61,6 +63,7 @@ enum Scenario {
     Cancel,
     LargeJson,
     CliOverhead,
+    CliMemory,
     LoadCollection,
 }
 
@@ -73,6 +76,7 @@ impl Scenario {
             Scenario::Cancel => "cancel",
             Scenario::LargeJson => "large-json",
             Scenario::CliOverhead => "cli-overhead",
+            Scenario::CliMemory => "cli-memory",
             Scenario::LoadCollection => "load-collection",
         }
     }
@@ -116,6 +120,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
                     "cancel" => Scenario::Cancel,
                     "large-json" => Scenario::LargeJson,
                     "cli-overhead" => Scenario::CliOverhead,
+                    "cli-memory" => Scenario::CliMemory,
                     "load-collection" => Scenario::LoadCollection,
                     other => {
                         return LATER
@@ -234,6 +239,11 @@ fn run(options: &Options) -> Result<Report, String> {
         cli_overhead(options, &mut report)?;
         return Ok(report);
     }
+    if scenario == Scenario::CliMemory {
+        let mut report = Report::new(scenario);
+        cli_memory(options, &mut report)?;
+        return Ok(report);
+    }
     if scenario == Scenario::LoadCollection {
         let mut report = Report::new(scenario);
         load_collection(options, &mut report)?;
@@ -262,7 +272,7 @@ fn run(options: &Options) -> Result<Report, String> {
         Scenario::Size => size(&release, &mut report)?,
         Scenario::Cancel => cancel(&gui, &mut report)?,
         Scenario::LargeJson => large_json(&gui, &mut report)?,
-        Scenario::CliOverhead | Scenario::LoadCollection => {
+        Scenario::CliOverhead | Scenario::CliMemory | Scenario::LoadCollection => {
             unreachable!("measured above, without the GUI")
         }
     }
@@ -454,7 +464,7 @@ fn size(release: &Path, report: &mut Report) -> Result<(), String> {
     if let Ok(meta) = std::fs::metadata(&cli) {
         report.lines.push(
             Line::info("CLI binary (release)", meta.len() as f64 / MIB, "MiB")
-                .with_note("no budget line; skeleton until Phase 1"),
+                .with_note("no budget line"),
         );
     }
     Ok(())
@@ -669,18 +679,11 @@ fn large_json(gui: &Path, report: &mut Report) -> Result<(), String> {
     Ok(())
 }
 
-/// `runs` timed runs of each side, in turns so that both see the same
-/// machine load, after one warm-up: curl and `kerux run`, each with
-/// [`overhead::REQUESTS`] requests to `/echo`. The overhead is the
-/// difference of the two means per request (Q8).
-fn cli_overhead(options: &Options, report: &mut Report) -> Result<(), String> {
-    const CURL: &str = "curl";
-    let n = overhead::REQUESTS;
-    let runs = options.runs.unwrap_or(5);
+/// The release `kerux`, built first unless `--no-build`.
+fn kerux_cli(options: &Options, target: &Path) -> Result<PathBuf, String> {
     if options.build {
         build_release(&["kerux-cli"])?;
     }
-    let target = target_dir()?;
     let kerux = target
         .join("release")
         .join(format!("kerux{}", std::env::consts::EXE_SUFFIX));
@@ -690,6 +693,19 @@ fn cli_overhead(options: &Options, report: &mut Report) -> Result<(), String> {
             kerux.display()
         ));
     }
+    Ok(kerux)
+}
+
+/// `runs` timed runs of each side, in turns so that both see the same
+/// machine load, after one warm-up: curl and `kerux run`, each with
+/// [`overhead::REQUESTS`] requests to `/echo`. The overhead is the
+/// difference of the two means per request (Q8).
+fn cli_overhead(options: &Options, report: &mut Report) -> Result<(), String> {
+    const CURL: &str = "curl";
+    let n = overhead::REQUESTS;
+    let runs = options.runs.unwrap_or(5);
+    let target = target_dir()?;
+    let kerux = kerux_cli(options, &target)?;
     let (addr, connections) =
         xtask::server::spawn_counting(0).map_err(|err| format!("bench-server: {err}"))?;
     let url = format!("http://{addr}/echo");
@@ -745,6 +761,55 @@ fn cli_overhead(options: &Options, report: &mut Report) -> Result<(), String> {
         (medians[1] - medians[0]) / n as f64,
         "ms",
         budget::CLI_OVERHEAD_MS,
+    ));
+    Ok(())
+}
+
+/// Peak RSS of `kerux run examples/basic`: recorded, no budget line.
+fn cli_memory(options: &Options, report: &mut Report) -> Result<(), String> {
+    let kerux = kerux_cli(options, &target_dir()?)?;
+    let runs = options.runs.unwrap_or(5);
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/basic");
+    let addr = xtask::server::spawn(0).map_err(|err| format!("bench-server: {err}"))?;
+    report.notes.push(format!("binary: {}", kerux.display()));
+    let mut peaks = Vec::with_capacity(runs);
+    for run in 0..=runs {
+        let mut child = Command::new(&kerux)
+            .arg("run")
+            .arg(&examples)
+            .args(["--env", "ci", "--var", &format!("base_url=http://{addr}")])
+            .env("NO_PROXY", "*")
+            .env("KERUX_SECRET_API_TOKEN", "token")
+            .env("KERUX_SECRET_API_KEY", "key")
+            .env("CI_ADMIN_PASSWORD", "password")
+            // No keyring: on a Linux desktop it could ask to be unlocked.
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| format!("cannot run {}: {err}", kerux.display()))?;
+        let (status, peak) = mem::wait_with_peak(&mut child)
+            .map_err(|err| format!("cannot wait for kerux run: {err}"))?;
+        if !status.success() {
+            return Err(format!("kerux run examples/basic failed ({status})"));
+        }
+        let peak = peak.ok_or("no memory reading of kerux run on this system")?;
+        // The first one warms up.
+        if run > 0 {
+            peaks.push(peak as f64 / MIB);
+        }
+    }
+    let median = budget::median(&peaks).expect("runs > 0");
+    let max = budget::max(&peaks).expect("runs > 0");
+    report.lines.push(
+        Line::info("kerux run examples/basic, peak RSS", median, "MiB")
+            .with_note(format!("median of {runs} runs; no budget line")),
+    );
+    report.lines.push(Line::info(
+        "kerux run examples/basic, peak RSS, largest run",
+        max,
+        "MiB",
     ));
     Ok(())
 }
