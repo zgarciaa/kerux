@@ -3,7 +3,8 @@
 //! which is the idle budget line, and on Windows the private commit
 //! (Private Bytes), recorded for context.
 
-use std::process::Child;
+use std::io;
+use std::process::{Child, ExitStatus};
 
 /// One memory sample, in bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -72,6 +73,47 @@ pub fn of(child: &Child) -> Option<Mem> {
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn of(_child: &Child) -> Option<Mem> {
     None
+}
+
+/// Waits for `child` and gives its peak RSS (Peak Working Set on Windows).
+#[cfg(windows)]
+pub fn wait_with_peak(child: &mut Child) -> io::Result<(ExitStatus, Option<u64>)> {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+
+    let status = child.wait()?;
+    // SAFETY: `PROCESS_MEMORY_COUNTERS` is plain data, valid when zeroed.
+    let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+    let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    // SAFETY: the handle stays open while `child` lives, and Windows keeps
+    // the peak of a process that exited; the pointer and size describe
+    // `counters`.
+    let ok = unsafe { GetProcessMemoryInfo(child.as_raw_handle(), &raw mut counters, size) };
+    let peak = counters.PeakWorkingSetSize as u64;
+    Ok((status, (ok != 0 && peak > 0).then_some(peak)))
+}
+
+/// Waits for `child` and gives its peak RSS: the last `VmHWM` before it
+/// exits, read without pause because `/proc` drops it at the exit.
+#[cfg(target_os = "linux")]
+pub fn wait_with_peak(child: &mut Child) -> io::Result<(ExitStatus, Option<u64>)> {
+    let path = format!("/proc/{}/status", child.id());
+    let mut peak = None;
+    loop {
+        if let Ok(status) = std::fs::read_to_string(&path) {
+            peak = peak.max(status.lines().find_map(|line| kib_field(line, "VmHWM:")));
+        }
+        if let Some(status) = child.try_wait()? {
+            return Ok((status, peak));
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn wait_with_peak(child: &mut Child) -> io::Result<(ExitStatus, Option<u64>)> {
+    Ok((child.wait()?, None))
 }
 
 /// `VmRSS` of `/proc/<pid>/status`, in bytes.
