@@ -117,7 +117,13 @@ Milestone 19 (exit round) done 2026-12-07, and with it **Phase 1**:
 `check.yml` runs `examples/basic` with the CLI and uploads the JUnit report;
 loading or saving a literal credential in an `[auth]` gives a warning
 (`kerux_core::storage::auth_warning`); `perf-bench --scenario cli-memory`.
-Next: Phase 2 milestone 2.
+Phase 2 milestone 2 (measurement first) done 2026-12-08: `perf-bench`
+scenarios `collection`, `typing` and `history` (`xtask/src/perf/screens.rs`
+lists the ops the app must answer; `skipped` until milestones 4, 7 and 12);
+in bench mode the app's settings, state and history go in
+`KERUX_BENCH_DATA`; Windows startup is over budget before any feature
+(313.5 ms, not a code regression).
+Next: Phase 2 milestone 3.
 
 ## Hard rules
 
@@ -185,6 +191,7 @@ cargo xtask perf-bench --scenario load-collection   # [P1 m5] 1,000 requests fro
 cargo xtask perf-bench --scenario cli-memory     # [P1 m19] peak RSS of `kerux run examples/basic`
 cargo run -p kerux-cli -- run examples/basic --env ci # [P1 m14] the `kerux` binary (secrets: examples/basic/README.md); `--reporter junit --output report.xml` [P1 m15]
 cargo run -p kerux-cli -- import postman c.json new-folder   # [P1 m18]
+cargo xtask perf-bench --scenario collection # [P2 m2] 500 requests open: idle, tree frames; also `typing`, `history`
 cargo xtask screenshot                       # [P2 m3] window captures per theme and scale
 ```
 

@@ -164,7 +164,8 @@ Design and milestones: [phase-1/](phase-1/README.md). `kerux run` passes
 0.1 ms per request over curl on Windows. Results:
 [milestone 19](phase-1/m19-exit.md).
 
-### Phase 2 — can start
+### Phase 2 — in progress
 
-Gate 1 and Phase 1's exit are done. Milestones:
-[phase-2/](phase-2/README.md).
+Milestones: [phase-2/](phase-2/README.md). Milestone 2 is done: the
+scenarios exist, and Windows startup is over budget (313.5 ms) before any
+feature lands ([results](phase-2/m02-measurement.md#results)).
