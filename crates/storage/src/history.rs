@@ -293,7 +293,7 @@ fn sql(err: rusqlite::Error) -> HistoryError {
 
 /// Creates `path`'s folder and an empty file there if there is none. On
 /// Unix only the owner can read them; SQLite gives its WAL the same mode.
-fn create_private(path: &Path) -> io::Result<()> {
+pub(crate) fn create_private(path: &Path) -> io::Result<()> {
     let mut dir = fs::DirBuilder::new();
     dir.recursive(true);
     let mut file = fs::OpenOptions::new();
