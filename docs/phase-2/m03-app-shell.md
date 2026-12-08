@@ -1,6 +1,6 @@
 # Phase 2, milestone 3 — App shell and themes
 
-[Phase 2](README.md) · Proposed · Labels: `area:gui`
+[Phase 2](README.md) · Done 2026-12-08 · Labels: `area:gui`
 
 ## Goal
 
@@ -28,4 +28,75 @@ The window layout and the themes. Done when:
 
 ## Results
 
-_Pending._
+Done 2026-12-08, in one session. **WSLg was not run**: see below.
+
+- The window has a title bar, a sidebar (Collection and History, both empty
+  until milestones [4](m04-tree.md) and [12](m12-history.md)) and the open
+  requests as tabs, each with its editor over its response.
+- Closing the last tab leaves a blank one, so there is always a URL that
+  takes keys.
+- The menu in the title bar sets the theme (system, light, dark) and the
+  text size.
+- A GPUI test opens tabs, drags both dividers, starts again from the same
+  folder and finds them as they were.
+- The contrast test reads the theme gpui-component resolved, so it covers
+  the colors the library derives as well as ours.
+- A test covers which theme each OS setting gives. The switch while the app
+  runs has no test: GPUI's test window does not let one simulate it.
+- `cargo xtask screenshot` wrote 12 captures on Windows (three screens, two
+  themes, two scales), reviewed.
+
+**Measured on Windows 11** (release build, MiB, other apps running):
+
+| Scenario | Budget | Milestone 2 | Now |
+|---|---|---|---|
+| Idle private, 30 s, no collection | ≤ 60 | 16.5 | 16.7 |
+| RSS, 10 MB JSON shown | ≤ 150 | 96.2 | 95.2 |
+| Longest frame, Send to formatted | < 16 ms | 4.5 ms | 3.8 ms |
+| Longest frame, scrolling to the end | < 16 ms | 2.6 ms | 1.6 ms |
+| GUI binary | < 40 | 25.2 | 26.6 |
+
+**Startup is still over budget, and about 15 ms slower.** The two binaries
+ran in turns, 20 launches a round (median, ms):
+
+| | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|---|
+| Milestone 2 | 371 | 338 | 380 | 326 | 374 | 362.5 | 370 |
+| Now | 390.5 | 378.5 | 387.5 | 327.5 | 367.5 | 383 | 393 |
+
+The machine was busier than for milestone 2's 313.5 ms, so only the
+difference counts. Timestamps in a release build (median of 25 launches) say
+where the time goes:
+
+| Step | ms |
+|---|---|
+| Process creation to `main` | 22 |
+| GPUI starts its platform (the GPU device is in it) | 206 |
+| gpui-component's `init` | 3.5 |
+| GPUI opens the window | 116 |
+| Reading the two files, the shell and the theme | 0.7 |
+| First frame: layout and paint | 8 |
+
+Kerux's own code is under 10 ms of it. Getting below 300 ms means working on
+how GPUI starts, not on the app.
+
+**Not done on WSLg.** A build in WSL left Windows with under 2 GB of free
+memory and was stopped. The Wayland title bar, the `xwd` capture and the
+WSLg numbers are pending. `grim` is not expected to work there: WSLg's
+compositor is not known to offer a capture protocol.
+
+**Changes from the design.**
+
+- **Two files.** `settings.toml` (theme, font size) is the user's: a save
+  changes one value and keeps comments and unknown keys, and a file with an
+  error is reported in the window and never overwritten. `state.toml` (tabs,
+  dividers, last collection) is Kerux's. The last collection is state, not a
+  setting; milestone 4 writes it.
+- **Unsaved tabs** keep their method and URL, without the password a URL can
+  carry: [Q34](../open-questions.md#q34), proposed.
+- **Dividers of our own.** gpui-component's panels keep pixels and need a
+  second frame to settle; the state keeps the editor's share of the tab.
+- **The title bar is ours** on every platform: the system's follows the OS
+  theme, not the app's, and some Wayland compositors draw none.
+- **No tokens of our own yet**: gpui-component's theme has a place for every
+  color the shell uses.

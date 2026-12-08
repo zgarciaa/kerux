@@ -123,7 +123,14 @@ lists the ops the app must answer; `skipped` until milestones 4, 7 and 12);
 in bench mode the app's settings, state and history go in
 `KERUX_BENCH_DATA`; Windows startup is over budget before any feature
 (313.5 ms, not a code regression).
-Next: Phase 2 milestone 3.
+Milestone 3 (app shell and themes) done 2026-12-08: `Shell` (title bar,
+sidebar, tabs), own dividers (`split.rs`), palettes in `theme.rs` checked
+against WCAG AA; `kerux_core::app` (`Settings`, `State`),
+`kerux_core::view::tabs`, `kerux_storage::AppFiles` (`settings.toml`, the
+user's; `state.toml`, Kerux's, without URL passwords, Q34 proposed), saved
+through the GUI's `Store`; `cargo xtask screenshot`; startup on Windows is
+about 15 ms slower and still over budget; WSLg not run yet.
+Next: Phase 2 milestone 4.
 
 ## Hard rules
 

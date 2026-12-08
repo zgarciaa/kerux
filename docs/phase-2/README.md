@@ -32,7 +32,7 @@ keybindings (the table is fixed in v0.1); search inside a response.
 |---|---|---|---|---|
 | 1 | Phase 2 design (these documents) | S | docs | Proposed 2026-12-01 |
 | 2 | [Measurement first](m02-measurement.md) | M | gui | Done 2026-12-08 |
-| 3 | [App shell and themes](m03-app-shell.md) | M | gui | Proposed |
+| 3 | [App shell and themes](m03-app-shell.md) | M | gui | Done 2026-12-08 |
 | 4 | [Collection tree](m04-tree.md) | M | gui, core | Proposed |
 | 5 | [Editing the tree](m05-tree-edit.md) | M | gui | Proposed |
 | 6 | [Request editor: URL, params, headers](m06-request-editor.md) | M | gui, core | Proposed |
