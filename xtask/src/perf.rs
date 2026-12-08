@@ -16,6 +16,7 @@ mod app;
 mod budget;
 mod mem;
 mod overhead;
+mod screens;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -31,10 +32,14 @@ const USAGE: &str =
 
 scenarios:
   idle         (default) RSS after 30 s without input, one window
-  startup      launches to a usable frame: median and max (--runs, default 20)
+  startup      launches to a usable frame, with the last collection
+               reopened: median and max (--runs, default 20)
   size         release binary sizes
   cancel       a request to /hang is cancelled (Phase 0 milestone 5)
   large-json   a 10 MB JSON response opens and scrolls (Phase 0 milestone 6)
+  collection   idle memory with a 500-request collection open (Phase 2 milestone 4)
+  typing       key to frame in a 1 MB JSON body, 200 keystrokes (Phase 2 milestone 7)
+  history      the history panel over 10,000 entries (Phase 2 milestone 12)
   cli-overhead per request, `kerux run` vs curl, 1,000 requests to /echo (Phase 1 milestone 14)
   cli-memory   peak RSS of `kerux run examples/basic` (Phase 1 milestone 19)
   load-collection  loading a generated 1,000-request collection (Phase 1 milestone 5)
@@ -48,13 +53,6 @@ options:
 
 Exit code 1: a value is over budget (or the app could not be measured).";
 
-/// Scenarios of later milestones, from the `perf-bench` skill.
-const LATER: &[(&str, &str)] = &[
-    ("collection", "Phase 2 milestone 2"),
-    ("typing", "Phase 2 milestone 2"),
-    ("history", "Phase 2 milestone 2"),
-];
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scenario {
     Idle,
@@ -62,6 +60,9 @@ enum Scenario {
     Size,
     Cancel,
     LargeJson,
+    Collection,
+    Typing,
+    History,
     CliOverhead,
     CliMemory,
     LoadCollection,
@@ -75,6 +76,9 @@ impl Scenario {
             Scenario::Size => "size",
             Scenario::Cancel => "cancel",
             Scenario::LargeJson => "large-json",
+            Scenario::Collection => "collection",
+            Scenario::Typing => "typing",
+            Scenario::History => "history",
             Scenario::CliOverhead => "cli-overhead",
             Scenario::CliMemory => "cli-memory",
             Scenario::LoadCollection => "load-collection",
@@ -94,7 +98,6 @@ struct Options {
 #[derive(Debug, PartialEq, Eq)]
 enum Parsed {
     Run(Options),
-    Later(&'static str, &'static str),
     Help,
 }
 
@@ -119,16 +122,13 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
                     "size" => Scenario::Size,
                     "cancel" => Scenario::Cancel,
                     "large-json" => Scenario::LargeJson,
+                    "collection" => Scenario::Collection,
+                    "typing" => Scenario::Typing,
+                    "history" => Scenario::History,
                     "cli-overhead" => Scenario::CliOverhead,
                     "cli-memory" => Scenario::CliMemory,
                     "load-collection" => Scenario::LoadCollection,
-                    other => {
-                        return LATER
-                            .iter()
-                            .find(|(n, _)| *n == other)
-                            .map(|&(n, when)| Parsed::Later(n, when))
-                            .ok_or_else(|| format!("unknown scenario `{other}`"));
-                    }
+                    other => return Err(format!("unknown scenario `{other}`")),
                 };
             }
             "--runs" => {
@@ -157,10 +157,6 @@ pub fn main(args: &[String]) -> ExitCode {
         Ok(Parsed::Run(options)) => options,
         Ok(Parsed::Help) => {
             println!("{USAGE}");
-            return ExitCode::SUCCESS;
-        }
-        Ok(Parsed::Later(name, when)) => {
-            println!("perf-bench {name}: skipped, the scenario lands in {when}");
             return ExitCode::SUCCESS;
         }
         Err(err) => {
@@ -256,7 +252,8 @@ fn run(options: &Options) -> Result<Report, String> {
     if options.build {
         build_release(&packages)?;
     }
-    let release = target_dir()?.join("release");
+    let target = target_dir()?;
+    let release = target.join("release");
     let gui = release.join(format!("kerux-gui{}", std::env::consts::EXE_SUFFIX));
     if !gui.is_file() {
         return Err(format!(
@@ -266,12 +263,26 @@ fn run(options: &Options) -> Result<Report, String> {
     }
     let mut report = Report::new(scenario);
     report.notes.push(format!("binary: {}", gui.display()));
+    let data = data_dir(&target, scenario)?;
     match scenario {
-        Scenario::Idle => idle(&gui, options.idle, &mut report)?,
-        Scenario::Startup => startup(&gui, options.runs.unwrap_or(20), &mut report)?,
+        Scenario::Idle => idle(&gui, &data, options.idle, &mut report)?,
+        Scenario::Startup => {
+            startup(
+                &gui,
+                &data,
+                &target,
+                options.runs.unwrap_or(20),
+                &mut report,
+            )?;
+        }
         Scenario::Size => size(&release, &mut report)?,
-        Scenario::Cancel => cancel(&gui, &mut report)?,
-        Scenario::LargeJson => large_json(&gui, &mut report)?,
+        Scenario::Cancel => cancel(&gui, &data, &mut report)?,
+        Scenario::LargeJson => large_json(&gui, &data, &mut report)?,
+        Scenario::Collection => {
+            screens::collection(&gui, &data, &target, options.idle, &mut report)?;
+        }
+        Scenario::Typing => screens::typing(&gui, &data, &target, &mut report)?,
+        Scenario::History => screens::history(&gui, &data, &target, options, &mut report)?,
         Scenario::CliOverhead | Scenario::CliMemory | Scenario::LoadCollection => {
             unreachable!("measured above, without the GUI")
         }
@@ -315,6 +326,23 @@ fn target_dir() -> Result<PathBuf, String> {
         .ok_or_else(|| "cargo metadata has no target_directory".into())
 }
 
+/// An empty folder for the app's settings, state and history in this run:
+/// `<target>/perf/data-<scenario>`. A scenario starts from a first launch and
+/// never reads or changes the user's own files.
+fn data_dir(target: &Path, scenario: Scenario) -> Result<PathBuf, String> {
+    let dir = target
+        .join("perf")
+        .join(format!("data-{}", scenario.name()));
+    let empty = || {
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir)?;
+        }
+        std::fs::create_dir_all(&dir)
+    };
+    empty().map_err(|err| format!("cannot empty {}: {err}", dir.display()))?;
+    Ok(dir)
+}
+
 /// Windows, macOS, or Linux with its display server (WSLg under WSL).
 fn platform() -> String {
     if cfg!(windows) {
@@ -337,9 +365,9 @@ fn platform() -> String {
 }
 
 /// Launches the app and waits for its first usable frame.
-fn launch(gui: &Path) -> Result<(BenchApp, u64), String> {
-    let mut app =
-        BenchApp::launch(gui).map_err(|err| format!("cannot launch {}: {err}", gui.display()))?;
+fn launch(gui: &Path, data: &Path) -> Result<(BenchApp, u64), String> {
+    let mut app = BenchApp::launch(gui, data)
+        .map_err(|err| format!("cannot launch {}: {err}", gui.display()))?;
     match app.first_frame_ms() {
         Ok(ms) => Ok((app, ms)),
         Err(why) => {
@@ -363,8 +391,8 @@ const PRIVATE_NOTE: &str = if cfg!(windows) {
     "smaps_rollup Private_*"
 };
 
-fn idle(gui: &Path, wait: Duration, report: &mut Report) -> Result<(), String> {
-    let (mut app, first_frame) = launch(gui)?;
+fn idle(gui: &Path, data: &Path, wait: Duration, report: &mut Report) -> Result<(), String> {
+    let (mut app, first_frame) = launch(gui, data)?;
     report.op(&mut app, "stats", "", OP_TIMEOUT);
     std::thread::sleep(wait);
     let mem = app
@@ -419,16 +447,31 @@ fn idle(gui: &Path, wait: Duration, report: &mut Report) -> Result<(), String> {
     Ok(())
 }
 
-fn startup(gui: &Path, runs: usize, report: &mut Report) -> Result<(), String> {
+/// Launches to a usable window with the last collection reopened: the later
+/// of the first usable frame and the frame that shows the collection.
+fn startup(
+    gui: &Path,
+    data: &Path,
+    target: &Path,
+    runs: usize,
+    report: &mut Report,
+) -> Result<(), String> {
+    let collection = screens::generate_collection(target, report)?;
     // One uncounted launch warms the OS file cache (Q6: "cold" = new
-    // process, warm file cache, no instance running).
-    let (app, _) = launch(gui)?;
+    // process, warm file cache, no instance running) and opens the collection
+    // that the next ones reopen.
+    let (mut app, _) = launch(gui, data)?;
+    let reopens = screens::open_collection(&mut app, &collection, report)?.is_ack();
     app.quit();
     let mut samples = Vec::with_capacity(runs);
     for _ in 0..runs {
-        let (app, ms) = launch(gui)?;
+        let (mut app, ms) = launch(gui, data)?;
+        let mut ms = ms as f64;
+        if reopens {
+            ms = ms.max(screens::reopened_ms(&mut app)?);
+        }
         app.quit();
-        samples.push(ms as f64);
+        samples.push(ms);
     }
     let median = budget::median(&samples).expect("runs > 0");
     let max = budget::max(&samples).expect("runs > 0");
@@ -436,12 +479,19 @@ fn startup(gui: &Path, runs: usize, report: &mut Report) -> Result<(), String> {
     report
         .notes
         .push(format!("{runs} launches (ms): {}", list.join(" ")));
-    report.lines.push(Line::checked(
-        format!("first frame, median of {runs}"),
-        median,
-        "ms",
-        budget::FIRST_FRAME_MS,
-    ));
+    report.lines.push(
+        Line::checked(
+            format!("first frame, median of {runs}"),
+            median,
+            "ms",
+            budget::FIRST_FRAME_MS,
+        )
+        .with_note(if reopens {
+            "with the last collection shown"
+        } else {
+            "no collection reopened: open was skipped"
+        }),
+    );
     report
         .lines
         .push(Line::info(format!("first frame, max of {runs}"), max, "ms"));
@@ -507,9 +557,9 @@ fn expect_state(op: &str, reply: &Reply, expected: &str) -> Result<(), String> {
 /// Phase 0 milestone 5: `bench:send <url>/hang`, `bench:stats`,
 /// `bench:cancel`, `bench:stats`. `send` and `cancel` are acked after the
 /// frame that shows their state is presented.
-fn cancel(gui: &Path, report: &mut Report) -> Result<(), String> {
+fn cancel(gui: &Path, data: &Path, report: &mut Report) -> Result<(), String> {
     let base = start_server(report)?;
-    let (mut app, _) = launch(gui)?;
+    let (mut app, _) = launch(gui, data)?;
     report.op(&mut app, "stats", "", OP_TIMEOUT);
     let send = report.op(
         &mut app,
@@ -572,9 +622,9 @@ const LARGE_JSON_BYTES: usize = 10 * 1024 * 1024;
 /// <url>/json/10485760`, the `first-lines` and `formatted` acks, memory with
 /// the response shown, `bench:stats`, `bench:scroll-end`, `bench:stats`,
 /// `bench:close`, memory after closing.
-fn large_json(gui: &Path, report: &mut Report) -> Result<(), String> {
+fn large_json(gui: &Path, data: &Path, report: &mut Report) -> Result<(), String> {
     let base = start_server(report)?;
-    let (mut app, _) = launch(gui)?;
+    let (mut app, _) = launch(gui, data)?;
     report.op(&mut app, "stats", "", OP_TIMEOUT);
     let before = app.memory(MEM_SAMPLES, MEM_EVERY);
     let url = format!("{base}/json/{LARGE_JSON_BYTES}");
@@ -814,6 +864,32 @@ fn cli_memory(options: &Options, report: &mut Report) -> Result<(), String> {
     Ok(())
 }
 
+/// The release build of one of `kerux-storage`'s examples, built first unless
+/// `--no-build`.
+fn storage_example(options: &Options, target: &Path, name: &str) -> Result<PathBuf, String> {
+    if options.build {
+        let status = cargo()
+            .args(["build", "--release", "-p", "kerux-storage"])
+            .args(["--example", name])
+            .status()
+            .map_err(|err| format!("cannot run cargo: {err}"))?;
+        if !status.success() {
+            return Err("the release build failed".into());
+        }
+    }
+    let exe = target
+        .join("release")
+        .join("examples")
+        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    if !exe.is_file() {
+        return Err(format!(
+            "{} not found; run without --no-build",
+            exe.display()
+        ));
+    }
+    Ok(exe)
+}
+
 /// Requests in the collection `load-collection` generates.
 const LOAD_REQUESTS: usize = 1000;
 
@@ -823,33 +899,8 @@ const LOAD_REQUESTS: usize = 1000;
 /// does not count.
 fn load_collection(options: &Options, report: &mut Report) -> Result<(), String> {
     const EXAMPLE: &str = "load-collection";
-    if options.build {
-        let status = cargo()
-            .args([
-                "build",
-                "--release",
-                "-p",
-                "kerux-storage",
-                "--example",
-                EXAMPLE,
-            ])
-            .status()
-            .map_err(|err| format!("cannot run cargo: {err}"))?;
-        if !status.success() {
-            return Err("the release build failed".into());
-        }
-    }
     let target = target_dir()?;
-    let exe = target
-        .join("release")
-        .join("examples")
-        .join(format!("{EXAMPLE}{}", std::env::consts::EXE_SUFFIX));
-    if !exe.is_file() {
-        return Err(format!(
-            "{} not found; run without --no-build",
-            exe.display()
-        ));
-    }
+    let exe = storage_example(options, &target, EXAMPLE)?;
     let dir = target
         .join("perf")
         .join(format!("collection-{LOAD_REQUESTS}"));
@@ -980,11 +1031,13 @@ mod tests {
     }
 
     #[test]
-    fn later_and_unknown_scenarios() {
-        assert_eq!(
-            parse_args(&args(&["--scenario", "typing"])),
-            Ok(Parsed::Later("typing", "Phase 2 milestone 2"))
-        );
+    fn scenario_names() {
+        for scenario in [Scenario::Collection, Scenario::Typing, Scenario::History] {
+            assert!(matches!(
+                parse_args(&args(&["--scenario", scenario.name()])),
+                Ok(Parsed::Run(options)) if options.scenario == scenario
+            ));
+        }
         assert!(matches!(
             parse_args(&args(&["--scenario", "cli-overhead"])),
             Ok(Parsed::Run(Options {

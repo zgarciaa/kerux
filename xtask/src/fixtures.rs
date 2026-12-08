@@ -1,7 +1,8 @@
 //! Generated fixtures: a large collection of spec v1 for
 //! `perf-bench --scenario load-collection` (Phase 1, milestone 5) and the
-//! test that loads it, and one of equal requests for `cli-overhead`
-//! (milestone 14).
+//! test that loads it, one of equal requests for `cli-overhead` (milestone
+//! 14), and for Phase 2's scenarios a collection with nested folders and a
+//! large JSON body.
 
 use std::fs;
 use std::io;
@@ -88,6 +89,88 @@ pub fn copies(dir: &Path, requests: usize, url: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Folders at each level of [`nested`]: 5 areas, 5 groups in each, 4 sets in
+/// each group.
+const NESTED_FOLDERS: [usize; 3] = [5, 5, 4];
+
+/// Writes the collection of the idle budget (Q5) to `dir`, which is replaced
+/// as in [`collection`]: `requests` requests spread over the 100 folders of
+/// the third level (`area-1/group-1/set-1/`).
+pub fn nested(dir: &Path, requests: usize) -> io::Result<()> {
+    clear(dir)?;
+    fs::create_dir_all(dir)?;
+    fs::write(
+        dir.join("collection.toml"),
+        "version = 1
+         id = \"2b7e4c10-93d5-4f68-a1c2-7d0e5f9b8a36\"
+         name = \"Nested\"
+         
+[variables]
+         base_url = \"http://127.0.0.1:8787\"
+         area = \"none\"
+",
+    )?;
+    let [areas, groups, sets] = NESTED_FOLDERS;
+    let leaves = areas * groups * sets;
+    for leaf in 0..leaves {
+        let names = [
+            ("area", leaf / (groups * sets) + 1),
+            ("group", leaf / sets % groups + 1),
+            ("set", leaf % sets + 1),
+        ];
+        let mut path = dir.to_path_buf();
+        for (kind, n) in names {
+            path.push(format!("{kind}-{n}"));
+            if !path.exists() {
+                fs::create_dir(&path)?;
+                fs::write(
+                    path.join("folder.toml"),
+                    format!(
+                        "name = \"{kind} {n}\"
+"
+                    ),
+                )?;
+            }
+        }
+        for n in (leaf..requests).step_by(leaves) {
+            fs::write(
+                path.join(format!("request-{:04}.toml", n + 1)),
+                request(n + 1),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// A pretty-printed JSON array of at least `bytes` bytes (and less than 200
+/// more), as a user would have it in the body editor.
+pub fn json_body(bytes: usize) -> String {
+    let mut text = String::from("[");
+    let mut n = 0;
+    while text.len() < bytes {
+        if n > 0 {
+            text.push(',');
+        }
+        n += 1;
+        text.push_str(&format!(
+            "
+  {{
+    \"id\": {n},
+    \"name\": \"item {n}\",
+    \"active\": {},
+    \"tags\": [\"generated\", \"perf\"]
+  }}",
+            n % 2 == 0
+        ));
+    }
+    text.push_str(
+        "
+]
+",
+    );
+    text
+}
+
 /// Removes the collection at `dir`, if any. Any other non-empty `dir` is an
 /// error.
 fn clear(dir: &Path) -> io::Result<()> {
@@ -147,4 +230,17 @@ fn request(n: usize) -> String {
         "\n[[asserts]]\nstatus = 200\n\n[[asserts]]\nheader = \"Content-Type\"\ncontains = \"application/json\"\n\n[[asserts]]\nmax_duration_ms = 500\n",
     );
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_json_body_is_valid_and_about_the_size_asked() {
+        let text = json_body(1024 * 1024);
+        assert!((1024 * 1024..1024 * 1024 + 200).contains(&text.len()));
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert!(value.as_array().unwrap().len() > 1000);
+    }
 }

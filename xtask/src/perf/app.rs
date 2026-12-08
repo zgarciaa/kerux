@@ -148,9 +148,12 @@ pub struct BenchApp {
 }
 
 impl BenchApp {
-    pub fn launch(bin: &Path) -> io::Result<Self> {
+    /// `data` is the folder where the app keeps its settings, state and
+    /// history in bench mode (`KERUX_BENCH_DATA`), instead of the user's.
+    pub fn launch(bin: &Path, data: &Path) -> io::Result<Self> {
         let mut child = Command::new(bin)
             .env("KERUX_BENCH", "1")
+            .env("KERUX_BENCH_DATA", data)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())

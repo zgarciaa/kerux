@@ -15,9 +15,11 @@ benchmark, interprets it and reports it.
 (`docs/phase-0/m06-large-response.md`). `cli-overhead` measures the curl
 side since Phase 1 milestone 2 (`docs/phase-1/m02-measurement.md`) and
 `kerux run` since milestone 14 (`docs/phase-1/m14-cli-run.md`). `load-collection`
-measures since Phase 1 milestone 5 (`docs/phase-1/m05-storage-read.md`). The later
-scenarios print that they land later and measure nothing. Never improvise a
-measurement the xtask does not make.
+measures since Phase 1 milestone 5 (`docs/phase-1/m05-storage-read.md`). `collection`, `typing` and `history`
+run since Phase 2 milestone 2 (`docs/phase-2/m02-measurement.md`), but the
+app does not answer their ops yet: their lines are `skipped` until
+milestones 4, 7 and 12. Never improvise a measurement the xtask does not
+make.
 
 ## Run
 
@@ -25,7 +27,7 @@ measurement the xtask does not make.
 cargo xtask perf-bench                         # idle: RSS after 30 s, vs budget
 cargo xtask perf-bench --no-build              # reuse the release binary
 cargo xtask perf-bench --idle-secs 5           # shorter idle wait (not a budget reading)
-cargo xtask perf-bench --scenario startup      # 20 launches (+1 warm-up): median and max to a usable frame
+cargo xtask perf-bench --scenario startup      # 20 launches (+1 warm-up): median and max to a usable frame, last collection reopened (P2 m4)
 cargo xtask perf-bench --scenario startup --runs 5
 cargo xtask perf-bench --scenario size         # release binary sizes
 cargo xtask perf-bench --scenario cancel       # P0 m5: cancel a hung request, frames
@@ -35,9 +37,9 @@ cargo xtask perf-bench --scenario cli-overhead # P1 m14: `kerux run` per request
 cargo xtask perf-bench --scenario cli-overhead --runs 10
 cargo xtask perf-bench --scenario cli-memory   # P1 m19: peak RSS of `kerux run examples/basic`, recorded
 cargo xtask perf-bench --scenario load-collection  # P1 m5: load a generated 1,000-request collection, < 200 ms
-cargo xtask perf-bench --scenario collection   # P2 m2: idle with a 500-request collection
-cargo xtask perf-bench --scenario typing       # P2 m2: key -> frame p50 / p95 / max
-cargo xtask perf-bench --scenario history      # P2 m2: 10k entries, first page, memory back
+cargo xtask perf-bench --scenario collection   # P2 m4: idle with a 500-request collection, tree frames
+cargo xtask perf-bench --scenario typing       # P2 m7: key -> frame p50 / p95 / max, 1 MB body
+cargo xtask perf-bench --scenario history      # P2 m12: 10k entries, first page, memory back
 cargo xtask bench-server --port 8787           # the local server alone: /hang, /json/<bytes>, /echo, /sink, /redirect/<n>, /redirect-to, /respond
 ```
 
@@ -83,6 +85,25 @@ lines=<n> layout=pretty|raw` (the body is fully indexed).
 `bench:scroll-end` jumps to the last line in 20 frames, one per frame, and
 `bench:close` drops the response, after which memory is sampled again (RSS
 after close vs before Send is recorded, not a budget line).
+
+Every launch gets `KERUX_BENCH_DATA=<target>/perf/data-<scenario>`, emptied
+when the scenario starts: in bench mode the app must keep its settings,
+state and history there, never in the user's folders (nothing is kept yet).
+
+The ops of `collection`, `typing`, `history` and `startup`'s reopening, with
+the fields each must answer, are listed in `xtask/src/perf/screens.rs`. An
+answer with the wrong count (requests, bytes, keys) fails the run.
+
+- `startup`: the warm-up launch opens the 500-request collection; each timed
+  launch counts up to the later of the first usable frame and the frame that
+  shows the reopened collection.
+- `collection`: idle private memory with the 500-request collection
+  (`xtask::fixtures::nested`, 3 folder levels) against the 60 MB line, the
+  longest frame while it opens and while the tree scrolls, and idle memory
+  with `examples/basic` for reference.
+- `typing`: 200 keystrokes in a 1 MB JSON body; only the p95 is checked.
+- `history`: `kerux-storage`'s `history` example writes 10,000 entries to
+  `history.db` in the data folder. Recorded, no budget line.
 
 `cli-overhead` launches no window: it builds `kerux-cli` in release,
 generates a collection of 1,000 copies of `GET /echo`
