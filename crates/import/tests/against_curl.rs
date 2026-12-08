@@ -58,6 +58,11 @@ fn received(echo: &[u8]) -> (String, String, BTreeMap<String, String>, String) {
                 && !(name == "user-agent" && value.starts_with("curl/"))
         })
         .collect();
+    // Apple's curl joins several `-b` with `;`, others with `; ` (RFC 6265).
+    if let Some(cookie) = headers.get_mut("cookie") {
+        let pairs: Vec<&str> = cookie.split(';').map(str::trim).collect();
+        *cookie = pairs.join("; ");
+    }
     let mut body = text(&echo["body"]);
     if let Some(content_type) = headers.get_mut("content-type") {
         if let Some((kind, boundary)) = content_type.clone().split_once("; boundary=") {
