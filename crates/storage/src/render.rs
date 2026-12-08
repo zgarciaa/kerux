@@ -430,7 +430,7 @@ fn bare_or_quoted(key: &str) -> String {
 }
 
 /// A one-line basic string.
-fn basic(s: &str) -> String {
+pub fn basic(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {
