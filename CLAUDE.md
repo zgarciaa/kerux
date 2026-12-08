@@ -129,7 +129,8 @@ against WCAG AA; `kerux_core::app` (`Settings`, `State`),
 `kerux_core::view::tabs`, `kerux_storage::AppFiles` (`settings.toml`, the
 user's; `state.toml`, Kerux's, without what may be a secret in a URL, Q34), saved
 through the GUI's `Store`; `cargo xtask screenshot`; startup on Windows is
-about 15 ms slower and still over budget; WSLg not run yet.
+about 15 ms slower and still over budget; WSLg runs (Wayland and X11), its
+memory over budget as before (lavapipe), two title bars on its X11.
 Next: Phase 2 milestone 4.
 
 ## Hard rules
