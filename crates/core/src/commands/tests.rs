@@ -641,6 +641,36 @@ fn broken_entries_can_move_and_be_deleted_but_not_renamed() {
 }
 
 #[test]
+fn saving_refreshes_the_plain_text_warnings() {
+    let (fake, mut c) = setup();
+    let commands = Commands::new(&fake, &fake);
+    let bearer = |token: &str| Auth::Bearer {
+        token: Sensitive::new(token),
+    };
+    for (token, expected) in [
+        (
+            "hunter2",
+            &["collection.toml", "users/folder.toml", "users/log-in.toml"][..],
+        ),
+        ("{{token}}", &[]),
+    ] {
+        let mut file = c.file.clone();
+        file.auth = bearer(token);
+        commands.save_collection(&mut c, file).unwrap();
+        let mut file = folder(&c, "users").file.clone();
+        file.auth = bearer(token);
+        commands.save_folder(&mut c, "users/", file).unwrap();
+        let mut file = c.request("users/log-in.toml").unwrap().clone();
+        file.auth = bearer(token);
+        commands
+            .save_request(&mut c, "users/log-in.toml", file)
+            .unwrap();
+        let paths: Vec<&str> = c.warnings.iter().map(|w| w.path.as_str()).collect();
+        assert_eq!(paths, expected);
+    }
+}
+
+#[test]
 fn names_and_paths_are_checked() {
     let (fake, mut c) = setup();
     let commands = Commands::new(&fake, &fake);

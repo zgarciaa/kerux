@@ -1,7 +1,9 @@
 //! The `Storage` and `Trash` traits and the rules of spec v1 that any
 //! implementation applies when it builds a [`Collection`]: display order
-//! ([spec](../../../docs/collection-format.md#order)) and the portability of
-//! file paths ([spec](../../../docs/collection-format.md#file-paths)).
+//! ([spec](../../../docs/collection-format.md#order)), the portability of
+//! file paths ([spec](../../../docs/collection-format.md#file-paths)) and
+//! credentials in plain text
+//! ([spec](../../../docs/collection-format.md#auth)).
 //! Reading and writing the files is the implementation's job
 //! (`kerux-storage` for collection folders); this module does no I/O.
 //! What to write, and when, is decided by [`crate::commands`].
@@ -11,9 +13,10 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::model::{
-    Body, Collection, CollectionFile, Environment, FileError, FolderFile, Item, PartContent,
+    Auth, Body, Collection, CollectionFile, Environment, FileError, FolderFile, Item, PartContent,
     Request, Revision, Warning,
 };
+use crate::vars::{self, Piece};
 
 /// Loads and writes collections. Calls block on file I/O: run them on the
 /// engine thread or a background executor, never on the UI thread.
@@ -219,9 +222,34 @@ pub fn path_problem(path: &str) -> Option<&'static str> {
     None
 }
 
-/// Warnings for the file paths a request sends (a `file` body, the file
-/// parts of a multipart body, disabled ones included): paths that make the
-/// collection non-portable. `file` is the request's path in the collection.
+/// The warning for a credential written in `auth` as text instead of as a
+/// variable. An empty one is no credential. `file` is the path in the
+/// collection of the file that holds `auth`.
+pub fn auth_warning(file: &str, auth: &Auth) -> Option<Warning> {
+    let (field, value) = match auth {
+        Auth::Inherit | Auth::None => return None,
+        Auth::Bearer { token } => ("token", token),
+        Auth::Basic { password, .. } => ("password", password),
+        Auth::ApiKey { value, .. } => ("value", value),
+    };
+    let has_variable = vars::parse(value.expose())
+        .iter()
+        .any(|(_, piece)| matches!(piece, Piece::Variable(_)));
+    (!has_variable && !value.expose().is_empty()).then(|| {
+        Warning::new(
+            file,
+            format!(
+                "the auth's `{field}` is in plain text: anyone who can read the file can \
+                 use it; declare a secret variable and write its `{{{{name}}}}` instead"
+            ),
+        )
+    })
+}
+
+/// Warnings for a request: a credential in plain text ([`auth_warning`]),
+/// and the file paths it sends (a `file` body, the file parts of a multipart
+/// body, disabled ones included) that make the collection non-portable.
+/// `file` is the request's path in the collection.
 pub fn request_warnings(file: &str, request: &Request) -> Vec<Warning> {
     let paths: Vec<(&str, &str)> = match &request.body {
         Some(Body::File { path, .. }) => vec![("body `path`", path)],
@@ -234,20 +262,21 @@ pub fn request_warnings(file: &str, request: &Request) -> Vec<Warning> {
             .collect(),
         _ => Vec::new(),
     };
-    paths
-        .into_iter()
-        .filter_map(|(what, path)| {
-            path_problem(path).map(|problem| {
-                Warning::new(
-                    file,
-                    format!(
-                        "{what} \"{path}\" {problem}: the collection will not work on \
-                         another machine; use a path relative to the collection folder, \
-                         with `/`"
-                    ),
-                )
-            })
+    let paths = paths.into_iter().filter_map(|(what, path)| {
+        path_problem(path).map(|problem| {
+            Warning::new(
+                file,
+                format!(
+                    "{what} \"{path}\" {problem}: the collection will not work on \
+                     another machine; use a path relative to the collection folder, \
+                     with `/`"
+                ),
+            )
         })
+    });
+    auth_warning(file, &request.auth)
+        .into_iter()
+        .chain(paths)
         .collect()
 }
 
@@ -255,8 +284,8 @@ pub fn request_warnings(file: &str, request: &Request) -> Vec<Warning> {
 mod tests {
     use super::*;
     use crate::model::{
-        Auth, BrokenEntry, EntryKind, Folder, FolderFile, Method, Part, RequestEntry, Revision,
-        Variables,
+        ApiKeyLocation, BrokenEntry, EntryKind, Folder, FolderFile, Method, Part, RequestEntry,
+        Revision, Sensitive, Variables,
     };
 
     fn request(body: Option<Body>) -> Request {
@@ -443,6 +472,44 @@ mod tests {
         assert!(messages[0].starts_with("part `file` \"../a.csv\" leaves the collection folder"));
         assert!(messages[1].starts_with("part `file` \"D:\\b.csv\" is absolute"));
         assert!(request_warnings("j.toml", &request(None)).is_empty());
+    }
+
+    #[test]
+    fn credentials_in_plain_text_are_warned_about() {
+        let bearer = |text: &str| Auth::Bearer {
+            token: Sensitive::new(text),
+        };
+        let basic = |text: &str| Auth::Basic {
+            username: "ada".into(),
+            password: Sensitive::new(text),
+        };
+        let api_key = |text: &str| Auth::ApiKey {
+            name: "X-Api-Key".into(),
+            value: Sensitive::new(text),
+            location: ApiKeyLocation::Header,
+        };
+        // `\{{` is an escape, and `{{ name }}` is not a variable.
+        for text in ["hunter2", "\\{{token}}", "{{ token }}"] {
+            for (auth, field) in [
+                (bearer(text), "`token`"),
+                (basic(text), "`password`"),
+                (api_key(text), "`value`"),
+            ] {
+                let warning = auth_warning("users/folder.toml", &auth).expect(text);
+                assert_eq!(warning.path, "users/folder.toml");
+                assert!(warning.message.contains(field), "{warning}");
+                assert!(warning.message.contains("`{{name}}`"), "{warning}");
+                assert!(!warning.message.contains(text), "{warning}");
+            }
+        }
+        for text in ["{{token}}", "prefix-{{token}}", ""] {
+            for auth in [bearer(text), basic(text), api_key(text)] {
+                assert_eq!(auth_warning("a.toml", &auth), None, "{text}");
+            }
+        }
+        for auth in [Auth::Inherit, Auth::None] {
+            assert_eq!(auth_warning("a.toml", &auth), None);
+        }
     }
 
     #[test]
