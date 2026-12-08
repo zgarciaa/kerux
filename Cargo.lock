@@ -4222,6 +4222,7 @@ dependencies = [
  "gpui-kit",
  "kerux-core",
  "kerux-http",
+ "kerux-storage",
  "libc",
  "windows-sys 0.61.2",
 ]

@@ -242,6 +242,37 @@ Learned in milestone 6 (`crates/gui/src/response_viewer.rs`,
   `SetForegroundWindow` from another process is refused by Windows' focus
   rules.
 
+## Shell and themes
+
+Learned in Phase 2 milestone 3 (`crates/gui/src/theme.rs`, `shell.rs`,
+`split.rs`).
+
+- `ThemeConfig` is a gpui-component theme. Setting `Theme::light_theme` and
+  `dark_theme` to ours makes `Theme::change(mode)` load them, and every
+  color not given is derived from the others. Its base colors (`red`,
+  `green`, …) are private and only come from a JSON file: they are set on
+  the theme with `Theme::update`, after `change`.
+- `Theme::font_size` is the window's rem size, so it scales the components
+  and every length in rems. It does not set the text size of our own `div`s:
+  the shell does.
+- `window.observe_window_appearance` follows the OS's light / dark switch. A
+  test cannot simulate it: `TestAppContext::test_window` is private.
+- `TitleBar` draws the title bar on Windows and Linux. It needs
+  `TitleBar::window_options()`, and `WindowDecorations::Client` on Linux.
+- `ResizablePanelGroup` keeps pixels and settles on a second frame. A
+  divider of our own is an absolute `div` with `on_drag`, and `on_drag_move`
+  on the container, whose event has the container's bounds.
+- `on_drag_move` only runs once a drag has started: the first mouse move
+  after the press starts it, the next ones move the divider (tests too).
+- `cx.on_app_quit` on an entity does nothing once the entity is gone, and
+  closing the last window drops its views before the app quits. What has to
+  be saved at the end lives in an entity that a global keeps.
+- `InputState::default_value` leaves the cursor at the start;
+  `set_cursor_position` moves it, and focuses the input.
+- Scale for captures: on Windows a `WM_DPICHANGED` sent to the window from
+  another thread of the process (it cannot be posted); on X11
+  `GPUI_X11_SCALE_FACTOR`.
+
 ## Memory
 
 Read at Gate 1 ([Phase 0 milestone 8](phase-0/m08-gate.md#where-the-idle-memory-goes)),

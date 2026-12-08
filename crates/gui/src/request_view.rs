@@ -1,4 +1,5 @@
-//! The request view: method, URL, Send / Cancel, and the response pane.
+//! The request view, the content of a tab: the request editor (method, URL,
+//! Send / Cancel) over the response pane.
 //!
 //! Send hands the request to the `HttpClient` (the engine thread in the app)
 //! and awaits its handle in a foreground task, so the UI thread never waits
@@ -11,20 +12,21 @@ use std::time::Duration;
 use gpui_kit::component::{
     ActiveTheme as _, IndexPath,
     button::{Button, ButtonVariants as _},
-    input::{Input, InputEvent, InputState},
-    select::{Select, SelectState},
+    input::{Input, InputEvent, InputState, Position},
+    select::{Select, SelectEvent, SelectState},
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
-    Styled as _, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, div,
-    uniform_list,
+    App, AppContext as _, AsyncApp, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy,
+    SharedString, Styled as _, Subscription, Task, UniformListScrollHandle, WeakEntity, Window,
+    div, relative, uniform_list,
 };
+use kerux_core::app::Draft;
 use kerux_core::view::json::{Formatter, Layout, LineIndex, Step};
 use kerux_core::{Canceller, HttpClient, HttpError, PreparedRequest, Response};
 
 use crate::response_viewer::{BENCH_SCROLL_STEPS, Viewer};
+use crate::split::{DragEditor, Layout as SplitLayout, editor_handle};
 use crate::{Cancel, Send, bench};
 
 /// Key context of the request view, for key bindings.
@@ -122,6 +124,7 @@ pub struct RequestView {
     method: Entity<SelectState<Vec<&'static str>>>,
     url: Entity<InputState>,
     client: Arc<dyn HttpClient>,
+    split: Entity<SplitLayout>,
     state: RequestState,
     in_flight: Option<InFlight>,
     viewer: Option<Viewer>,
@@ -129,33 +132,48 @@ pub struct RequestView {
 }
 
 impl RequestView {
-    pub fn new(client: Arc<dyn HttpClient>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let method =
-            cx.new(|cx| SelectState::new(METHODS.to_vec(), Some(IndexPath::default()), window, cx));
-        let url = cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com"));
+    /// A view with `draft` in its bar; a method it does not offer is GET.
+    pub(crate) fn new(
+        client: Arc<dyn HttpClient>,
+        split: Entity<SplitLayout>,
+        draft: &Draft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let row = METHODS.iter().position(|method| *method == draft.method);
+        let selected = IndexPath::default().row(row.unwrap_or(0));
+        let method = cx.new(|cx| SelectState::new(METHODS.to_vec(), Some(selected), window, cx));
+        let url = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("https://example.com")
+                .default_value(draft.url.clone())
+        });
         // Enter in the URL input sends, as in a browser's address bar. The
         // input also reports the send key (ctrl/cmd-enter) as a secondary
         // `PressEnter`; that one is left to the key binding, or Send would
         // fire twice.
-        let on_enter = cx.subscribe_in(&url, window, |this, _, event, window, cx| {
-            if let InputEvent::PressEnter {
+        let on_url = cx.subscribe_in(&url, window, |this, _, event, window, cx| match event {
+            InputEvent::PressEnter {
                 secondary: false, ..
-            } = event
-            {
-                dispatch_send(&this.focus_handle, window, cx);
-            }
+            } => dispatch_send(&this.focus_handle, window, cx),
+            // The tab shows the URL, and the app keeps it.
+            InputEvent::Change => cx.notify(),
+            _ => {}
         });
-        url.update(cx, |url, cx| url.focus(window, cx));
+        let on_method = cx.subscribe(&method, |_, _, _: &SelectEvent<Vec<&'static str>>, cx| {
+            cx.notify()
+        });
 
         Self {
             focus_handle: cx.focus_handle(),
             method,
             url,
             client,
+            split,
             state: RequestState::Idle,
             in_flight: None,
             viewer: None,
-            _subscriptions: vec![on_enter],
+            _subscriptions: vec![on_url, on_method],
         }
     }
 
@@ -171,6 +189,27 @@ impl RequestView {
             .selected_value()
             .copied()
             .unwrap_or(METHODS[0])
+    }
+
+    /// What the bar says, as the app keeps it for the next run.
+    pub(crate) fn draft(&self, cx: &App) -> Draft {
+        Draft::new(self.method(cx), &self.url.read(cx).value())
+    }
+
+    /// Puts the focus on the URL. A restored one has the cursor at its
+    /// start; it goes to the end.
+    pub(crate) fn focus_url(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.url.update(cx, |url, cx| {
+            if url.cursor_position() == Position::default() {
+                url.set_cursor_position(Position::new(0, u32::MAX), window, cx);
+            } else {
+                url.focus(window, cx);
+            }
+        });
+    }
+
+    pub(crate) fn url_focus(&self, cx: &App) -> FocusHandle {
+        self.url.focus_handle(cx)
     }
 
     /// The method selector's state.
@@ -227,7 +266,7 @@ impl RequestView {
 
     /// Cancels the request in flight, if any. The view shows it at once,
     /// without waiting for the engine. Returns whether there was one.
-    fn cancel(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(in_flight) = self.in_flight.take() else {
             return false;
         };
@@ -418,8 +457,8 @@ impl Focusable for RequestView {
 
 impl Render for RequestView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        bench::frame_begin();
         self.bench_scroll_step(window);
+        let ratio = relative(self.split.read(cx).editor_ratio);
         let theme = cx.theme();
         let focus_handle = self.focus_handle.clone();
         // While a request is in flight the button cancels it.
@@ -452,15 +491,7 @@ impl Render for RequestView {
             .child(div().flex_1().child(Input::new(&self.url)))
             .child(button);
 
-        let pane = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .border_1()
-            .border_color(theme.border)
-            .rounded(theme.radius);
+        let pane = div().flex().flex_col().flex_1().min_h_0().overflow_hidden();
         let response = match &self.viewer {
             Some(viewer) => {
                 let header = div()
@@ -469,7 +500,7 @@ impl Render for RequestView {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .px_2()
+                    .px_3()
                     .py_1()
                     .border_b_1()
                     .border_color(theme.border)
@@ -499,7 +530,7 @@ impl Render for RequestView {
                     div()
                         .flex_1()
                         .min_h_0()
-                        .px_2()
+                        .px_3()
                         .font_family(theme.mono_font_family.clone())
                         .text_size(theme.mono_font_size)
                         .child(lines),
@@ -518,21 +549,28 @@ impl Render for RequestView {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::on_send))
             .on_action(cx.listener(Self::on_cancel))
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<DragEditor>, _, cx| {
+                    let height = event.event.position.y - event.bounds.top();
+                    let ratio = height / event.bounds.size.height;
+                    this.split
+                        .update(cx, |split, cx| split.drag_editor(ratio, cx));
+                }),
+            )
+            .relative()
             .flex()
             .flex_col()
             .size_full()
-            .p_3()
-            .gap_3()
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .child(bar)
+            .child(
+                div()
+                    .flex_none()
+                    .h(ratio)
+                    .overflow_hidden()
+                    .p_3()
+                    .child(bar),
+            )
             .child(response)
-            .when(bench::enabled(), |this| {
-                this.child(bench::frame_end(
-                    self.url.focus_handle(cx),
-                    self.state.name(),
-                ))
-            })
+            .child(editor_handle(cx).top(ratio))
     }
 }
 
@@ -546,6 +584,7 @@ mod tests {
 
     use gpui_kit::component::{IndexPath, Root};
     use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext};
+    use kerux_core::app::State;
     use kerux_core::{HttpErrorKind, RequestHandle, Timings};
 
     use super::*;
@@ -626,7 +665,11 @@ mod tests {
         let client = Arc::new(FakeClient::default());
         let mut view = None;
         let (_root, cx) = cx.add_window_view(|window, cx| {
-            let request = cx.new(|cx| RequestView::new(client.clone(), window, cx));
+            let request = cx.new(|cx| {
+                let split = cx.new(|_| SplitLayout::new(&State::default()));
+                RequestView::new(client.clone(), split, &Draft::default(), window, cx)
+            });
+            request.update(cx, |request, cx| request.focus_url(window, cx));
             view = Some(request.clone());
             Root::new(request, window, cx)
         });
@@ -695,7 +738,7 @@ mod tests {
         cx.simulate_input("  http://localhost:8080/health ");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        cx.simulate_keystrokes(crate::SEND_KEY);
+        cx.simulate_keystrokes(crate::keymap::SEND);
         cx.run_until_parked();
 
         let expected = SendRequested {

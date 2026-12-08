@@ -15,13 +15,17 @@ path = "src/main.rs"
 gpui-kit.workspace = true
 kerux-core.workspace = true
 kerux-http.workspace = true
+kerux-storage.workspace = true
 
-# Bench mode only (`KERUX_BENCH=1`): the process start time.
+# Bench mode only (`KERUX_BENCH=1`): the process start time and the `scale`
+# op.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
