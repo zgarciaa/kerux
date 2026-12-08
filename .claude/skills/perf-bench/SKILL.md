@@ -65,7 +65,7 @@ not failed. `bench:stats` reports `frame_max_us` and `frames` since the last
 `bench:stats`; `bench:send <url>` and `bench:cancel` are acked after the
 present of the next frame with the request state it shows
 (`state=sending`, `state=cancelled`), and `cancel` fails the run if the
-state is not the expected one. A frame is timed from the start of the request view's
+state is not the expected one. A frame is timed from the start of the shell's
 `render` to the end of its paint (a deferred canvas painted last), so
 present and vsync waits do not count. `bench:quit` exits. Memory: Windows
 `GetProcessMemoryInfo` with `PROCESS_MEMORY_COUNTERS_EX2` (private working
@@ -88,7 +88,8 @@ after close vs before Send is recorded, not a budget line).
 
 Every launch gets `KERUX_BENCH_DATA=<target>/perf/data-<scenario>`, emptied
 when the scenario starts: in bench mode the app must keep its settings,
-state and history there, never in the user's folders (nothing is kept yet).
+state and history there, never in the user's folders (`settings.toml` and
+`state.toml` since Phase 2 milestone 3).
 
 The ops of `collection`, `typing`, `history` and `startup`'s reopening, with
 the fields each must answer, are listed in `xtask/src/perf/screens.rs`. An

@@ -9,7 +9,7 @@ working.
 
 ## Open
 
-The next question is Q34.
+The next question is Q35.
 
 ### Q28
 
@@ -24,6 +24,19 @@ exchange (redirects and the body included), and redirects followed up to
 10 (reqwest's and Postman's default; one more is an error). A request-level
 setting in the file waits for spec v2 and for users asking. Blocks: nothing
 (milestone 7 is built on this answer; changing the defaults is one line).
+
+### Q34
+
+**What an unsaved tab keeps across a restart.** Phase 2 milestone 3 restores
+the open tabs, and an unsaved request can have a credential typed in it.
+*Proposed (2026-12-08, followed by milestone 3):* the method and the URL as
+typed (`{{name}}` stays a name), without the `user:password@` a URL can
+carry. They go in `state.toml` in the config folder, which on Unix only its
+owner can read. A key typed in the query (`?api_key=…`) is kept, because it
+cannot be told apart from any other param. The alternatives are to drop the
+whole query, or to keep no unsaved tab. Headers, bodies and auth of unsaved
+requests come with milestones 6 to 8, which have to settle them here first.
+Blocks: nothing.
 
 ## Answered
 
