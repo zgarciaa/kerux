@@ -49,3 +49,26 @@ jobs:
 
       - name: arch-check
         run: cargo xtask arch-check
+
+      # What a user's pipeline does (Phase 1's exit criterion).
+      - name: run examples/basic
+        shell: bash
+        env:
+          KERUX_SECRET_API_TOKEN: ci-token
+          KERUX_SECRET_API_KEY: ci-key
+          CI_ADMIN_PASSWORD: ci-password
+        run: |
+          cargo build --locked -p xtask -p kerux-cli
+          target/debug/xtask bench-server --port 8787 &
+          trap "kill $!" EXIT
+          curl --silent --show-error --output /dev/null \
+            --retry 20 --retry-delay 1 --retry-connrefused http://127.0.0.1:8787/echo
+          target/debug/kerux run examples/basic --env ci --reporter junit --output report.xml
+
+      - name: upload the JUnit report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-${{ inputs.os }}
+          path: report.xml
+          if-no-files-found: ignore
