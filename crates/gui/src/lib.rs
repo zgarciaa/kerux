@@ -1,25 +1,32 @@
 //! `kerux-gui`: the desktop app.
 //!
-//! Phase 0 window (milestone 3): a method selector, a URL input, a Send button
-//! and a response pane. Milestone 5 wires Send to the engine thread
-//! (`kerux_http::HttpEngine`) and adds Cancel; milestone 6 shows the body in
-//! a virtualized viewer. The window is throwaway;
-//! Phase 2 rebuilds it. What stays is the shape: actions declared with
-//! `actions!`, so the keymap and the command palette reuse them, and the
-//! engine behind `kerux_core::HttpClient`.
+//! One window, the [`Shell`]: a sidebar and the open requests as tabs, each a
+//! [`RequestView`] with the request over its response (Phase 2, milestone 3).
+//! Commands are actions declared with `actions!`, so the keymap, the menus
+//! and the command palette name the same ones; requests go to the engine
+//! thread behind `kerux_core::HttpClient`.
 
 pub mod bench;
+mod keymap;
 mod request_view;
 mod response_viewer;
+mod shell;
+mod split;
+mod store;
+mod theme;
 
 pub use request_view::{METHODS, RequestState, RequestView, SendRequested};
+pub use shell::Shell;
 
 use std::sync::Arc;
 
+use gpui_kit::component::TitleBar;
 use gpui_kit::{
-    App, AppContext as _, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions,
+    App, AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions,
     actions, px, size,
 };
+use kerux_storage::{AppFiles, config_dir};
+use store::Store;
 
 actions!(
     kerux,
@@ -27,35 +34,45 @@ actions!(
         /// Send the request in the focused request view.
         Send,
         /// Cancel the request in flight in the focused request view.
-        Cancel
+        Cancel,
+        /// Open a tab with an empty request.
+        NewTab,
+        /// Close the active tab.
+        CloseTab,
+        /// Follow the light or dark setting of the OS.
+        SystemTheme,
+        /// Use the light theme.
+        LightTheme,
+        /// Use the dark theme.
+        DarkTheme,
+        /// Make the text one pixel larger.
+        LargerText,
+        /// Make the text one pixel smaller.
+        SmallerText
     ]
 );
 
-/// Key that sends the request. GPUI's static `KeyBinding::new` does not
-/// resolve the `secondary-` alias, so the platform is chosen here.
-const SEND_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-enter"
-} else {
-    "ctrl-enter"
-};
-
-/// Initializes GPUI Kit and Kerux's key bindings. Call once, before opening
-/// a window; tests call it too.
+/// Initializes GPUI Kit, the themes and the key bindings. Call once, before
+/// opening a window; tests call it too.
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
-    cx.bind_keys([KeyBinding::new(
-        SEND_KEY,
-        Send,
-        Some(request_view::KEY_CONTEXT),
-    )]);
+    theme::install(cx);
+    keymap::bind(cx);
 }
 
-/// Runs the app: one window with a request view. Returns when the app quits.
+/// Runs the app: one window with the shell. Returns when the app quits.
 pub fn run() {
     bench::mark_main_start();
+    // Bench mode never reads or changes the user's files.
+    let dir = if bench::enabled() {
+        bench::data_dir()
+    } else {
+        config_dir()
+    };
+    let loaded = Store::load(dir.map(|dir| AppFiles::new(&dir)));
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
-        .run(|cx| {
+        .run(move |cx| {
             init(cx);
             let engine = kerux_http::HttpEngine::start(bench::engine_flavor())
                 .expect("failed to start the engine thread");
@@ -76,17 +93,21 @@ pub fn run() {
                 ))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Kerux".into()),
-                    ..Default::default()
+                    ..TitleBar::title_bar_options()
                 }),
-                ..Default::default()
+                window_min_size: Some(size(px(640.), px(400.))),
+                // Linux: the shell draws the title bar, which some Wayland
+                // compositors do not.
+                window_decorations: Some(WindowDecorations::Client),
+                ..TitleBar::window_options()
             };
-            let (window, view) = gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| RequestView::new(client, window, cx))
+            let (window, shell) = gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| Shell::new(client, loaded, window, cx))
             })
             .expect("failed to open the main window");
             cx.activate(true);
             if bench::enabled() {
-                bench::start(window, view, cx);
+                bench::start(window, shell, cx);
             }
         });
 }

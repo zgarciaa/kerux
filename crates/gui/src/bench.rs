@@ -5,7 +5,7 @@
 //! - prints `first_frame_ms=<n>` to stderr once, measured from the OS process
 //!   creation time to just after the present of the first frame in which the
 //!   URL input has focus;
-//! - times every frame of the request view, from the start of its `render` to
+//! - times every frame of the window, from the start of the shell's `render` to
 //!   the end of the frame's paint (just before the present, so vsync waits do
 //!   not count);
 //! - reads `bench:<op> [args]` lines from stdin and acks each on stderr with
@@ -21,9 +21,13 @@
 //!   `BENCH_SCROLL_STEPS` jumps, one per frame; acked after the frame that
 //!   shows the last line (`line=<n>`).
 //! - `close`: closes the response, dropping its body and index.
+//! - `theme <system|light|dark>`, `new-tab`, `tab <index>` and `panel
+//!   <collection|history>`: what `cargo xtask screenshot` captures.
+//! - `scale <percent> <window>`: draws the window as on a monitor with that
+//!   scale (Windows only; `window` is its handle).
 //! - `quit`.
 //!
-//! `send`, `cancel` and `close` are acked after the present of the next
+//! All but `stats` and `quit` are acked after the present of the next
 //! frame, with the request state that frame shows (`bench op=cancel
 //! state=cancelled`): the ack means the UI shows the result.
 //!
@@ -36,29 +40,39 @@
 //! workers instead of the default current-thread one, to compare the two
 //! (milestone 5).
 //!
-//! Without `KERUX_BENCH=1` none of this runs: the request view adds no
-//! element, no thread reads stdin and `KERUX_BENCH_RUNTIME` is ignored.
+//! The settings and the window state are kept in the folder
+//! `KERUX_BENCH_DATA` names, and nowhere without it.
+//!
+//! Without `KERUX_BENCH=1` none of this runs: the shell adds no element, no
+//! thread reads stdin and both variables are ignored.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::io::BufRead as _;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    AnyWindowHandle, App, AsyncApp, Entity, FocusHandle, IntoElement, Styled as _, Window, canvas,
-    deferred,
+    AnyWindowHandle, App, AsyncApp, Context, Entity, FocusHandle, IntoElement, Styled as _, Window,
+    canvas, deferred,
 };
+use kerux_core::app::ThemeChoice;
 use kerux_http::Flavor;
 
-use crate::RequestView;
+use crate::{RequestView, Shell, shell::Panel};
 
 /// Whether bench mode is on (`KERUX_BENCH=1`), read once.
 pub fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("KERUX_BENCH").is_some_and(|v| v == "1"))
+}
+
+/// Where bench mode keeps the app's files.
+pub(crate) fn data_dir() -> Option<PathBuf> {
+    std::env::var_os("KERUX_BENCH_DATA").map(PathBuf::from)
 }
 
 /// The engine runtime's flavor: the default, or the one
@@ -87,7 +101,7 @@ fn main_start() -> Instant {
 
 /// Frame timing state. GPUI renders and paints on the main thread only.
 struct FrameClock {
-    /// Start of the frame being drawn: the request view's `render`.
+    /// Start of the frame being drawn: the shell's `render`.
     start: Cell<Option<Instant>>,
     /// Longest frame since the last `bench:stats`.
     max: Cell<Duration>,
@@ -111,7 +125,7 @@ thread_local! {
     };
 }
 
-/// Called at the start of the request view's `render`: a frame begins.
+/// Called at the start of the shell's `render`: a frame begins.
 pub fn frame_begin() {
     if enabled() {
         CLOCK.with(|c| c.start.set(Some(Instant::now())));
@@ -121,7 +135,7 @@ pub fn frame_begin() {
 /// An element that marks the end of the frame. It is painted last (a
 /// deferred draw with the highest priority, after overlays), so the time
 /// from `frame_begin` to its paint covers render, layout, prepaint and paint.
-/// `url` is the URL input's focus handle: the first frame counts once it has
+/// `url` is the focus handle of the active tab's URL input: the first frame counts once it has
 /// focus. `state` is the request state this frame shows.
 pub fn frame_end(url: FocusHandle, state: &'static str) -> impl IntoElement {
     deferred(
@@ -188,16 +202,42 @@ pub(crate) fn ack_after_next_frame_with(op: &'static str, fields: String) {
     }
 }
 
-/// What the ops act on: the main window and its request view.
+/// What the ops act on: the main window and its shell.
 #[derive(Clone)]
 struct Target {
     window: AnyWindowHandle,
-    view: Entity<RequestView>,
+    shell: Entity<Shell>,
+}
+
+impl Target {
+    /// The request of the active tab.
+    fn request(&self, cx: &App) -> Entity<RequestView> {
+        self.shell.read(cx).active().clone()
+    }
+
+    /// Runs `change` on the shell and acks `op` after the next frame.
+    fn change_shell(
+        &self,
+        op: &'static str,
+        cx: &mut App,
+        change: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>),
+    ) {
+        ack_after_next_frame(op);
+        let updated = self.window.update(cx, |_, window, cx| {
+            self.shell.update(cx, |shell, cx| {
+                change(shell, window, cx);
+                cx.notify();
+            });
+        });
+        if updated.is_err() {
+            eprintln!("bench op={op} state=no-window");
+        }
+    }
 }
 
 /// Starts reading bench ops from stdin. Call once, after the window opens.
-pub fn start(window: AnyWindowHandle, view: Entity<RequestView>, cx: &mut App) {
-    let target = Target { window, view };
+pub fn start(window: AnyWindowHandle, shell: Entity<Shell>, cx: &mut App) {
+    let target = Target { window, shell };
     let inbox = Arc::new(Inbox::default());
     let reader = inbox.clone();
     std::thread::Builder::new()
@@ -243,7 +283,7 @@ fn run_op(op: Op<'_>, target: &Target, cx: &mut App) {
     match op.name {
         "send" => {
             ack_after_next_frame("send");
-            let view = target.view.clone();
+            let view = target.request(cx);
             let updated = target.window.update(cx, |_, window, cx| {
                 view.update(cx, |view, cx| view.bench_send(op.args, window, cx));
             });
@@ -253,15 +293,54 @@ fn run_op(op: Op<'_>, target: &Target, cx: &mut App) {
         }
         "cancel" => {
             ack_after_next_frame("cancel");
-            target.view.update(cx, |view, cx| view.bench_cancel(cx));
+            target
+                .request(cx)
+                .update(cx, |view, cx| view.bench_cancel(cx));
         }
         "scroll-end" => {
             // The view acks once the last jump is drawn.
-            target.view.update(cx, |view, cx| view.bench_scroll_end(cx));
+            target
+                .request(cx)
+                .update(cx, |view, cx| view.bench_scroll_end(cx));
         }
         "close" => {
             ack_after_next_frame("close");
-            target.view.update(cx, |view, cx| view.bench_close(cx));
+            target
+                .request(cx)
+                .update(cx, |view, cx| view.bench_close(cx));
+        }
+        "theme" => {
+            let theme = match op.args {
+                "light" => ThemeChoice::Light,
+                "dark" => ThemeChoice::Dark,
+                _ => ThemeChoice::System,
+            };
+            target.change_shell("theme", cx, |shell, window, cx| {
+                shell.change_settings(|settings| settings.theme = theme, window, cx);
+            });
+        }
+        "new-tab" => target.change_shell("new-tab", cx, Shell::new_tab),
+        "tab" => {
+            let index = op.args.parse().unwrap_or(0);
+            target.change_shell("tab", cx, |shell, window, cx| {
+                shell.activate_tab(index, window, cx);
+            });
+        }
+        "panel" => {
+            let panel = match op.args {
+                "history" => Panel::History,
+                _ => Panel::Collection,
+            };
+            target.change_shell("panel", cx, |shell, _, cx| shell.show_panel(panel, cx));
+        }
+        #[cfg(windows)]
+        "scale" => {
+            if set_scale(op.args) {
+                ack_after_next_frame("scale");
+                target.shell.update(cx, |_, cx| cx.notify());
+            } else {
+                eprintln!("bench op=scale state=failed");
+            }
         }
         "stats" => {
             let (max, frames) = take_stats();
@@ -276,6 +355,70 @@ fn run_op(op: Op<'_>, target: &Target, cx: &mut App) {
         }
         name => eprintln!("bench unknown op={name}"),
     }
+}
+
+/// Sends the window what Windows sends it when it moves to a monitor of
+/// another scale: `args` is `<percent> <window handle>`. The window keeps its
+/// logical size.
+#[cfg(windows)]
+fn set_scale(args: &str) -> bool {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, GetWindowThreadProcessId, SendMessageW, WM_DPICHANGED,
+    };
+
+    thread_local! {
+        /// The scale the last op asked for, in percent.
+        static SCALE: Cell<Option<i32>> = const { Cell::new(None) };
+    }
+
+    let Some((percent, window)) = args.split_once(' ') else {
+        return false;
+    };
+    let (Ok(percent), Ok(window)) = (percent.parse::<i32>(), window.parse::<isize>()) else {
+        return false;
+    };
+    let window = window as windows_sys::Win32::Foundation::HWND;
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let mut process = 0;
+    // SAFETY: both calls accept any handle value, and the pointers are to
+    // live, writable locals.
+    let found = unsafe {
+        GetWindowThreadProcessId(window, &mut process);
+        GetWindowRect(window, &mut rect)
+    };
+    // Only a window of this process can read the pointer sent below.
+    if found == 0 || process != std::process::id() || !(50..=400).contains(&percent) {
+        return false;
+    }
+    // SAFETY: the handle is a live window.
+    let dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(window) };
+    let now = SCALE.get().unwrap_or(dpi as i32 * 100 / 96);
+    rect.right = rect.left + (rect.right - rect.left) * percent / now;
+    rect.bottom = rect.top + (rect.bottom - rect.top) * percent / now;
+    SCALE.set(Some(percent));
+    let dpi = (percent * 96 / 100) as usize;
+    // From another thread, so that it is handled by the event loop and not
+    // inside this op, which has the app borrowed. (It cannot be posted.)
+    let window = window as isize;
+    std::thread::spawn(move || {
+        // SAFETY: a window of this process; `rect` outlives the call, which
+        // returns once the message is handled.
+        unsafe {
+            SendMessageW(
+                window as windows_sys::Win32::Foundation::HWND,
+                WM_DPICHANGED,
+                dpi | (dpi << 16),
+                &raw const rect as isize,
+            )
+        };
+    });
+    true
 }
 
 /// Lines from the stdin thread to the foreground task: a small async queue,
