@@ -151,7 +151,13 @@ impl BenchApp {
     /// `data` is the folder where the app keeps its settings, state and
     /// history in bench mode (`KERUX_BENCH_DATA`), instead of the user's.
     pub fn launch(bin: &Path, data: &Path) -> io::Result<Self> {
+        Self::launch_with(bin, data, None)
+    }
+
+    /// [`launch`](Self::launch) with one more environment variable.
+    pub fn launch_with(bin: &Path, data: &Path, env: Option<(&str, String)>) -> io::Result<Self> {
         let mut child = Command::new(bin)
+            .envs(env)
             .env("KERUX_BENCH", "1")
             .env("KERUX_BENCH_DATA", data)
             .stdin(Stdio::piped())
@@ -177,6 +183,12 @@ impl BenchApp {
             lines,
             other: Vec::new(),
         })
+    }
+
+    /// The process id.
+    #[cfg(windows)]
+    pub fn id(&self) -> u32 {
+        self.child.id()
     }
 
     /// Reads lines until `pick` accepts an event or `timeout` passes.
