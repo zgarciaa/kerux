@@ -28,7 +28,7 @@ The window layout and the themes. Done when:
 
 ## Results
 
-Done 2026-12-08, in one session. **WSLg was not run**: see below.
+Done 2026-12-08. WSLg was run later the same day: see below.
 
 - The window has a title bar, a sidebar (Collection and History, both empty
   until milestones [4](m04-tree.md) and [12](m12-history.md)) and the open
@@ -80,10 +80,36 @@ where the time goes:
 Kerux's own code is under 10 ms of it. Getting below 300 ms means working on
 how GPUI starts, not on the app.
 
-**Not done on WSLg.** A build in WSL left Windows with under 2 GB of free
-memory and was stopped. The Wayland title bar, the `xwd` capture and the
-WSLg numbers are pending. `grim` is not expected to work there: WSLg's
-compositor is not known to offer a capture protocol.
+**Measured on WSLg** (release build, MiB, software Vulkan; milestone 2 →
+now):
+
+| Scenario | Budget | Wayland | X11 |
+|---|---|---|---|
+| Idle private, 30 s, no collection | ≤ 60 | 153.6 → **154.3 (over)** | 159.3 → **160.0 (over)** |
+| Idle RSS | — | 167.3 → 168.9 | 163.4 → 165.3 |
+| First frame, median of 20, no collection | < 300 ms | 152.5 → 163.5 ms | 155.5 → 137 ms |
+| First frame, max of 20 | — | 194 → 184 ms | 171 → 146 ms |
+| RSS, 10 MB JSON shown | ≤ 150 | 193.8 → **194.6 (over)** | 190.4 → **191.5 (over)** |
+| Longest frame, Send to formatted | < 16 ms | 3.2 → 3.0 ms | 3.1 → 2.9 ms |
+| Longest frame, scrolling to the end | < 16 ms | 1.5 → 2.3 ms | 1.5 → 1.8 ms |
+| Cancel shown | ≤ 50 ms | 20.4 ms | 15.0 ms |
+| GUI binary | < 40 | 35.1 → 36.2 | 35.1 → 36.2 |
+
+The memory over budget is the software renderer's, as in
+[milestone 2](m02-measurement.md).
+
+- **Wayland**: our title bar shows its minimize, maximize and close buttons;
+  they were not clicked. A capture from Windows has a black margin where the
+  window's shadow goes; whether it is black on screen was not checked.
+- **X11**: there are two title bars, the system's and ours. GPUI finds no
+  compositor on WSLg's X server and falls back to server-side decorations;
+  ours then draws no window buttons. An X11 desktop with a compositor was not
+  tried.
+- **Captures**: `cargo xtask screenshot` wrote its 12 on X11 with `xwd`; three
+  were reviewed. `grim` does not work on WSLg: its compositor has no
+  `wlr-screencopy`.
+- **Building there**: the build peaked at about 6 GB of memory. An earlier
+  one, with less free, had to be stopped.
 
 **Changes from the design.**
 
