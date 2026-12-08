@@ -489,6 +489,45 @@ fn non_portable_file_paths_load_with_a_warning() {
 }
 
 #[test]
+fn credentials_in_plain_text_load_with_a_warning() {
+    let dir = scratch("plain-text");
+    let auth = "
+[auth]
+type = \"bearer\"
+token = \"hunter2\"
+";
+    let request = "name = \"R\"
+method = \"GET\"
+url = \"http://x/\"
+";
+    write(
+        &dir,
+        &[
+            ("collection.toml", &(collection_toml(&[]) + auth)),
+            (
+                "a/folder.toml",
+                &format!(
+                    "name = \"A\"
+{auth}"
+                ),
+            ),
+            ("a/inherits.toml", request),
+            ("b.toml", &format!("{request}{auth}")),
+        ],
+    );
+    let warnings: Vec<String> = open(&dir).warnings.iter().map(|w| w.to_string()).collect();
+    assert_eq!(warnings.len(), 3, "{warnings:#?}");
+    for (warning, path) in warnings
+        .iter()
+        .zip(["a/folder.toml", "b.toml", "collection.toml"])
+    {
+        let start = format!("{path}: warning: the auth's `token` is in plain text");
+        assert!(warning.starts_with(&start), "{warning}");
+        assert!(!warning.contains("hunter2"), "{warning}");
+    }
+}
+
+#[test]
 fn the_generated_collection_of_perf_bench_loads_whole() {
     let dir = scratch("generated");
     xtask::fixtures::collection(&dir.join("c"), 1000).unwrap();

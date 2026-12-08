@@ -36,11 +36,11 @@ use std::path::Path;
 use crate::model::{
     COLLECTION_FILE, Collection, CollectionFile, ENVIRONMENTS_DIR, EntryKind, Environment,
     FOLDER_FILE, Folder, FolderFile, Item, Request, RequestEntry, Revision, SecretRef, Sensitive,
-    Variable, VariableDecls, is_valid_name,
+    Variable, VariableDecls, Warning, is_valid_name,
 };
 use crate::slug::{candidates, same_name, slug};
 use crate::storage::{
-    Expect, FileRef, Storage, Trash, WriteError, arrange, request_warnings, resolve,
+    Expect, FileRef, Storage, Trash, WriteError, arrange, auth_warning, request_warnings, resolve,
 };
 use crate::vars::{Keychain, SecretKey};
 
@@ -186,8 +186,12 @@ impl<'a> Commands<'a> {
             return Ok(());
         }
         folder.file = file;
+        let path = join(dir, FOLDER_FILE);
+        let warning = auth_warning(&path, &folder.file.auth);
         parent.rearrange();
-        self.write_meta(&root, dir, &mut parent)
+        self.write_meta(&root, dir, &mut parent)?;
+        set_warnings(collection, &path, warning);
+        Ok(())
     }
 
     /// Saves `collection.toml`. Its `id` and `version` cannot change.
@@ -209,7 +213,10 @@ impl<'a> Commands<'a> {
         collection.file = file;
         let mut parent = parent(collection, "")?;
         parent.rearrange();
-        self.write_meta(&root, "", &mut parent)
+        self.write_meta(&root, "", &mut parent)?;
+        let warning = auth_warning(COLLECTION_FILE, &collection.file.auth);
+        set_warnings(collection, COLLECTION_FILE, warning);
+        Ok(())
     }
 
     /// Saves the environment file `environments/<stem>.toml`, which must be
@@ -983,12 +990,21 @@ fn environment_path(stem: &str) -> String {
 
 /// Recomputes the warnings of the request at `path` after it was written.
 fn refresh_warnings(collection: &mut Collection, path: &str) {
-    collection.warnings.retain(|warning| warning.path != path);
     if let Some(request) = collection.request(path) {
         let warnings = request_warnings(path, request);
-        collection.warnings.extend(warnings);
-        collection.warnings.sort_by(|a, b| a.path.cmp(&b.path));
+        set_warnings(collection, path, warnings);
     }
+}
+
+/// Replaces the warnings of the file at `path`.
+fn set_warnings(
+    collection: &mut Collection,
+    path: &str,
+    warnings: impl IntoIterator<Item = Warning>,
+) {
+    collection.warnings.retain(|warning| warning.path != path);
+    collection.warnings.extend(warnings);
+    collection.warnings.sort_by(|a, b| a.path.cmp(&b.path));
 }
 
 /// Points the warnings about `old` and the files in it at `new`.

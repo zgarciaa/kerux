@@ -15,7 +15,7 @@ use kerux_core::model::{
     Request, RequestEntry, Revision, SPEC_VERSION, Warning,
 };
 use kerux_core::storage::{
-    Expect, FileRef, OpenError, Storage, WriteError, arrange, request_warnings,
+    Expect, FileRef, OpenError, Storage, WriteError, arrange, auth_warning, request_warnings,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -39,6 +39,9 @@ impl Storage for FolderStorage {
             })?;
         let items = arrange(&file.order, entries);
         let (environments, broken_environments) = loader.environments(&root.join(ENVIRONMENTS));
+        loader
+            .warnings
+            .extend(auth_warning(COLLECTION_FILE, &file.auth));
         // `read_dir` order differs between platforms; a file's own warnings
         // stay in the order they were found.
         loader.warnings.sort_by(|a, b| a.path.cmp(&b.path));
@@ -254,6 +257,8 @@ impl Loader {
             return None;
         }
         let file = file.unwrap_or_default();
+        self.warnings
+            .extend(auth_warning(&format!("{path}{FOLDER_FILE}"), &file.auth));
         let items = arrange(&file.order, entries);
         Some(Item::Folder(Folder {
             dir_name: name,

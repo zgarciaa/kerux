@@ -10,7 +10,7 @@ use crate::model::{
 };
 use crate::new_collection::{NewCollection, NewFolder, NewItem, PossibleSecrets};
 use crate::slug::{candidates, slug};
-use crate::storage::{Expect, FileRef, WriteError, request_warnings};
+use crate::storage::{Expect, FileRef, WriteError, auth_warning, request_warnings};
 use crate::vars::Keychain;
 
 /// A collection that was just created.
@@ -63,6 +63,7 @@ impl Commands<'_> {
         let undefined = new.undefined();
         let mut warnings = Vec::new();
         let items = self.create_items(root, "", new.items, &mut warnings)?;
+        warnings.extend(auth_warning(COLLECTION_FILE, &new.auth));
         warnings.sort_by(|a, b| a.path.cmp(&b.path));
         let file = CollectionFile {
             version: SPEC_VERSION,
@@ -158,6 +159,7 @@ impl Commands<'_> {
                         FileRef::Folder(&file),
                         Expect::New,
                     )?;
+                    warnings.extend(auth_warning(&join(&path, FOLDER_FILE), &file.auth));
                     Item::Folder(Folder {
                         dir_name,
                         file,
