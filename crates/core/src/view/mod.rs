@@ -2,3 +2,4 @@
 //! without a UI and shared with any other front end.
 
 pub mod json;
+pub mod tabs;
