@@ -21,6 +21,9 @@ pub const GUI_BINARY_MIB: Limit = Limit::Below(40.0);
 /// Longest frame while a request runs, is cancelled, or a large response
 /// loads and scrolls: < 16 ms.
 pub const FRAME_MS: Limit = Limit::Below(16.0);
+/// Typing in the body editor with a 1 MB body, key event to present, p95 of
+/// 200 keystrokes: < 16 ms (Q7).
+pub const TYPING_P95_MS: Limit = Limit::Below(16.0);
 /// The UI shows a cancel within 50 ms (Phase 0 gate).
 pub const CANCEL_ACK_MS: Limit = Limit::AtMost(50.0);
 /// `kerux run` vs curl, mean per request over 1,000 requests on one
@@ -98,18 +101,19 @@ impl Line {
         }
     }
 
-    /// A budget line that could not be measured.
+    /// A line that could not be measured; `limit` is `None` for one that is
+    /// only recorded.
     pub fn skipped(
         metric: impl Into<String>,
         unit: &'static str,
-        limit: Limit,
+        limit: impl Into<Option<Limit>>,
         why: impl Into<String>,
     ) -> Self {
         Line {
             metric: metric.into(),
             value: None,
             unit,
-            limit: Some(limit),
+            limit: limit.into(),
             note: why.into(),
         }
     }

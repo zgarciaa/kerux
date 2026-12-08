@@ -547,3 +547,20 @@ fn the_generated_collection_of_perf_bench_loads_whole() {
     assert!(xtask::fixtures::collection(&dir.join("other"), 10).is_err());
     assert!(dir.join("other/keep.txt").is_file());
 }
+
+#[test]
+fn the_nested_collection_of_perf_bench_loads_whole() {
+    let dir = scratch("nested");
+    xtask::fixtures::nested(&dir.join("c"), 500).unwrap();
+    let collection = open(&dir.join("c"));
+    assert!(collection.errors().is_empty(), "{:?}", errors(&collection));
+    assert!(collection.warnings.is_empty());
+    let requests = collection.requests();
+    assert_eq!(requests.len(), 500);
+    // Every request is inside three folders.
+    assert!(
+        requests
+            .iter()
+            .all(|(path, _)| path.matches('/').count() == 3)
+    );
+}
