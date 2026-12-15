@@ -1,31 +1,38 @@
 //! The window: title bar, sidebar, and the open requests as tabs.
 //!
 //! The shell owns the tabs (`kerux_core::view::tabs`), the dividers and the
-//! theme, and tells the [`Store`] what to keep for the next run.
+//! theme, and tells the [`Store`] what to keep for the next run. A tab that
+//! shows a request of the collection is linked to its file: when the
+//! collection loads again, the tab follows the file, or keeps its edits and
+//! says why.
 
 use std::sync::Arc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, IconName, Selectable as _, Sizable as _, TitleBar,
+    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, TitleBar,
     button::{Button, ButtonVariants as _},
     menu::DropdownMenu as _,
     tab::{Tab, TabBar},
+    tooltip::Tooltip,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, App, AppContext as _, Context, DragMoveEvent, Entity, FocusHandle, Focusable,
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
-    SharedString, Styled as _, Subscription, Window, div, px, relative,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    relative,
 };
-use kerux_core::HttpClient;
 use kerux_core::app::{Draft, FONT_SIZES, Settings, ThemeChoice};
-use kerux_core::view::tabs::{Tabs, draft_title};
+use kerux_core::model::Item;
+use kerux_core::view::tabs::{DiskFlag, Linked, Tabs, draft_title};
+use kerux_core::{HttpClient, Storage};
 
+use crate::collection_view::{CollectionEvent, CollectionView, Preload};
 use crate::split::{DragSidebar, Layout, sidebar_handle};
 use crate::store::{Loaded, SaveFailed, Store};
 use crate::{
-    CloseTab, DarkTheme, LargerText, LightTheme, NewTab, RequestView, SmallerText, SystemTheme,
-    bench, theme,
+    CloseTab, DarkTheme, LargerText, LightTheme, NewTab, OpenCollection, RequestView, SmallerText,
+    SystemTheme, bench, theme,
 };
 
 /// Key context of the window, for key bindings.
@@ -41,6 +48,8 @@ pub(crate) enum Panel {
 /// An open request, with what ties it to the window.
 struct OpenTab {
     view: Entity<RequestView>,
+    /// The request of the collection it shows; `None` for a draft.
+    linked: Option<Linked>,
     /// Its title and the saved state follow the method and the URL.
     _changed: Subscription,
 }
@@ -51,6 +60,9 @@ pub struct Shell {
     client: Arc<dyn HttpClient>,
     store: Entity<Store>,
     layout: Entity<Layout>,
+    collection_view: Entity<CollectionView>,
+    /// The collection folder the tabs' links are paths of.
+    links_folder: Option<String>,
     tabs: Tabs<OpenTab>,
     tab_scroll: ScrollHandle,
     panel: Panel,
@@ -62,7 +74,9 @@ pub struct Shell {
 impl Shell {
     pub(crate) fn new(
         client: Arc<dyn HttpClient>,
+        storage: Arc<dyn Storage>,
         loaded: Loaded,
+        preload: Option<Preload>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -70,11 +84,19 @@ impl Shell {
         let store = Store::new(loaded, cx);
         let state = store.read(cx).state().clone();
         let layout = cx.new(|_| Layout::new(&state));
+        let collection_view = cx.new(|cx| CollectionView::new(storage, store.clone(), cx));
 
         let open = state
             .tabs
             .iter()
-            .map(|draft| open_tab(client.clone(), &layout, draft, window, cx))
+            .map(|draft| {
+                let mut tab = open_tab(client.clone(), &layout, draft, window, cx);
+                // Links are paths in the last collection.
+                if state.last_collection.is_none() {
+                    tab.linked = None;
+                }
+                tab
+            })
             .collect();
         let tabs = Tabs::restore(open, state.active_tab).unwrap_or_else(|| {
             Tabs::new(open_tab(
@@ -93,12 +115,19 @@ impl Shell {
                 this.notice = Some(why.clone().into());
                 cx.notify();
             }),
+            cx.subscribe_in(&collection_view, window, Self::on_collection),
         ];
+        bench::reopening(state.last_collection.is_some());
+        if let Some(folder) = state.last_collection.clone() {
+            collection_view.update(cx, |view, cx| view.reopen(folder, preload, cx));
+        }
         let this = Self {
             focus_handle: cx.focus_handle(),
             client,
             store,
             layout,
+            collection_view,
+            links_folder: state.last_collection.clone(),
             tabs,
             tab_scroll: ScrollHandle::new(),
             panel: Panel::Collection,
@@ -115,6 +144,138 @@ impl Shell {
         &self.tabs.active().view
     }
 
+    /// The sidebar's collection panel.
+    pub(crate) fn collection_view(&self) -> &Entity<CollectionView> {
+        &self.collection_view
+    }
+
+    fn on_collection(
+        &mut self,
+        _: &Entity<CollectionView>,
+        event: &CollectionEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            CollectionEvent::Loaded { folder, reloaded } => {
+                if !reloaded {
+                    self.store.update(cx, |store, cx| {
+                        store.update(|_, state| state.opened(folder), cx);
+                    });
+                }
+                if self.links_folder.as_ref() != Some(folder) {
+                    self.unlink_tabs(window, cx);
+                    self.links_folder = Some(folder.clone());
+                }
+                self.reload_tabs(window, cx);
+            }
+            CollectionEvent::Failed(why) => {
+                // The tabs of a collection that did not reopen are drafts.
+                if self.collection_view.read(cx).folder().is_none() {
+                    for tab in self.tabs.items_mut() {
+                        tab.linked = None;
+                    }
+                    self.links_folder = None;
+                    self.changed(cx);
+                }
+                self.notice = Some(why.clone().into());
+                cx.notify();
+            }
+            CollectionEvent::OpenRequest { path, focus } => {
+                self.open_request(path, *focus, window, cx);
+            }
+        }
+    }
+
+    /// Another collection opened: the tabs of the one before that have no
+    /// edits close, and the others become drafts.
+    fn unlink_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for index in (0..self.tabs.items().len()).rev() {
+            let tab = &self.tabs.items()[index];
+            let Some(linked) = &tab.linked else { continue };
+            let view = tab.view.read(cx);
+            if linked.is_edited(view.method(cx), &view.url(cx)) {
+                self.tabs.items_mut()[index].linked = None;
+            } else {
+                self.close_tab(index, window, cx);
+            }
+        }
+    }
+
+    /// The collection loaded: each linked tab follows its file, or keeps its
+    /// edits and is flagged.
+    fn reload_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut replace = Vec::new();
+        if let Some(collection) = self.collection_view.read(cx).collection() {
+            for tab in self.tabs.items_mut() {
+                let Some(linked) = &mut tab.linked else {
+                    continue;
+                };
+                let view = tab.view.read(cx);
+                if let Some(request) = linked.reload(collection, view.method(cx), &view.url(cx)) {
+                    replace.push((tab.view.clone(), request));
+                }
+            }
+        }
+        for (view, (method, url)) in replace {
+            view.update(cx, |view, cx| view.set_request(&method, &url, window, cx));
+        }
+        self.changed(cx);
+    }
+
+    /// Shows the request at `path` of the collection: in its tab if it has
+    /// one, else in a new tab, or in the active one if that is blank.
+    /// `focus` puts the focus on its URL; otherwise it stays where it is.
+    pub(crate) fn open_request(
+        &mut self,
+        path: &str,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self.tabs.items().iter().position(|tab| {
+            tab.linked
+                .as_ref()
+                .is_some_and(|linked| linked.path == path)
+        });
+        let focused = window.focused(cx);
+        if let Some(index) = open {
+            self.tabs.activate(index);
+        } else {
+            let Some(Item::Request(entry)) = self
+                .collection_view
+                .read(cx)
+                .collection()
+                .and_then(|collection| collection.item(path))
+            else {
+                return;
+            };
+            let linked = Linked::new(path, entry);
+            let (method, url) = linked.editor();
+            let draft = Draft {
+                method: method.to_owned(),
+                url: url.to_owned(),
+                request: None,
+            };
+            let mut tab = open_tab(self.client.clone(), &self.layout, &draft, window, cx);
+            tab.linked = Some(linked);
+            let active = self.tabs.active();
+            let blank = active.linked.is_none() && active.view.read(cx).url(cx).is_empty();
+            if blank {
+                let index = self.tabs.active_index();
+                if let Some(closed) = self.tabs.replace(index, tab) {
+                    closed.view.update(cx, |view, cx| view.cancel(cx));
+                }
+            } else {
+                self.tabs.open(tab);
+            }
+        }
+        self.switched(window, cx);
+        if !focus && let Some(focused) = focused {
+            window.focus(&focused, cx);
+        }
+    }
+
     fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.active()
             .clone()
@@ -127,7 +288,10 @@ impl Shell {
             .tabs
             .items()
             .iter()
-            .map(|tab| tab.view.read(cx).draft(cx))
+            .map(|tab| Draft {
+                request: tab.linked.as_ref().map(|linked| linked.path.clone()),
+                ..tab.view.read(cx).draft(cx)
+            })
             .collect();
         let active = self.tabs.active_index();
         let (sidebar_width, editor_ratio) = {
@@ -303,9 +467,14 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, _, cx| this.show_panel(panel, cx))),
             )
         };
-        let empty = match self.panel {
-            Panel::Collection => "No collection open.",
-            Panel::History => "The history is empty.",
+        let panel = match self.panel {
+            Panel::Collection => self.collection_view.clone().into_any_element(),
+            Panel::History => div()
+                .px_4()
+                .py_2()
+                .text_color(theme.muted_foreground)
+                .child("The history is empty.")
+                .into_any_element(),
         };
         div()
             .flex()
@@ -324,21 +493,47 @@ impl Shell {
                     .child(button("panel-collection", "Collection", Panel::Collection))
                     .child(button("panel-history", "History", Panel::History)),
             )
-            .child(
-                div()
-                    .px_4()
-                    .py_2()
-                    .text_color(theme.muted_foreground)
-                    .child(empty),
-            )
+            .child(panel)
     }
 
     fn render_tab(&self, index: usize, cx: &Context<Self>) -> Tab {
-        let draft = self.tabs.items()[index].view.read(cx).draft(cx);
-        let title = match draft_title(&draft.url) {
-            title if title.is_empty() => "New request".to_owned(),
-            title => title,
+        let tab = &self.tabs.items()[index];
+        let draft = tab.view.read(cx).draft(cx);
+        let title = match (&tab.linked, draft_title(&draft.url)) {
+            (Some(linked), _) => linked.name.clone(),
+            (None, title) if title.is_empty() => "New request".to_owned(),
+            (None, title) => title,
         };
+        let edited = tab.linked.as_ref().is_some_and(|linked| {
+            let view = tab.view.read(cx);
+            linked.is_edited(view.method(cx), &view.url(cx))
+        });
+        let flag = tab.linked.as_ref().and_then(Linked::flag).map(|flag| {
+            let why: SharedString = match flag {
+                DiskFlag::Changed => "The file changed on disk; your edits are kept.".into(),
+                DiskFlag::Removed => "The file is no longer on disk.".into(),
+                DiskFlag::Broken(why) => format!("The file no longer loads: {why}").into(),
+            };
+            div()
+                .id(("tab-flag", index))
+                .debug_selector(move || format!("tab-flag-{index}"))
+                .text_color(cx.theme().warning)
+                .child(Icon::new(IconName::TriangleAlert).xsmall())
+                .tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx))
+        });
+        let suffix = div()
+            .flex()
+            .items_center()
+            .children(flag)
+            .when(edited, |this| {
+                this.child(
+                    div()
+                        .debug_selector(move || format!("tab-edited-{index}"))
+                        .px_1()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("•"),
+                )
+            });
         Tab::new()
             .label(title)
             .prefix(
@@ -351,21 +546,23 @@ impl Shell {
                     .child(draft.method),
             )
             .suffix(
-                div()
-                    .debug_selector(move || format!("close-tab-{index}"))
-                    .pr_1()
-                    .child(
-                        Button::new(("close-tab", index))
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Close)
-                            .accessibility_label("Close tab")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                // Not a click on the tab too.
-                                cx.stop_propagation();
-                                this.close_tab(index, window, cx);
-                            })),
-                    ),
+                suffix.child(
+                    div()
+                        .debug_selector(move || format!("close-tab-{index}"))
+                        .pr_1()
+                        .child(
+                            Button::new(("close-tab", index))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Close)
+                                .accessibility_label("Close tab")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    // Not a click on the tab too.
+                                    cx.stop_propagation();
+                                    this.close_tab(index, window, cx);
+                                })),
+                        ),
+                ),
             )
     }
 
@@ -403,6 +600,7 @@ fn open_tab(
     let view = cx.new(|cx| RequestView::new(client, layout.clone(), draft, window, cx));
     OpenTab {
         _changed: cx.observe(&view, |this, _, cx| this.changed(cx)),
+        linked: draft.request.as_deref().map(Linked::restored),
         view,
     }
 }
@@ -447,6 +645,10 @@ impl Render for Shell {
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenCollection, _, cx| {
+                this.collection_view
+                    .update(cx, |view, cx| view.prompt_open(cx));
+            }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.close_tab(this.tabs.active_index(), window, cx);
             }))
@@ -490,14 +692,16 @@ impl Render for Shell {
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
 
     use gpui_kit::component::Root;
     use gpui_kit::{
         Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point,
     };
     use kerux_core::app::State;
+    use kerux_core::view::tree::NodeKind;
     use kerux_core::{PreparedRequest, RequestHandle};
-    use kerux_storage::AppFiles;
+    use kerux_storage::{AppFiles, FolderStorage};
 
     use super::*;
     use crate::keymap;
@@ -531,7 +735,16 @@ mod tests {
         let loaded = Store::load(Some(AppFiles::new(dir)));
         let mut shell = None;
         let (_root, cx) = cx.add_window_view(|window, cx| {
-            let view = cx.new(|cx| Shell::new(Arc::new(NoClient), loaded, window, cx));
+            let view = cx.new(|cx| {
+                Shell::new(
+                    Arc::new(NoClient),
+                    Arc::new(FolderStorage),
+                    loaded,
+                    None,
+                    window,
+                    cx,
+                )
+            });
             shell = Some(view.clone());
             Root::new(view, window, cx)
         });
@@ -539,13 +752,18 @@ mod tests {
         (shell.unwrap(), cx)
     }
 
-    fn center(selector: &'static str, cx: &mut VisualTestContext) -> Point<Pixels> {
-        cx.debug_bounds(selector)
+    /// GPUI looks selectors up as `&'static str`; the tests build some.
+    fn bounds(selector: &str, cx: &mut VisualTestContext) -> Option<gpui_kit::Bounds<Pixels>> {
+        cx.debug_bounds(Box::leak(selector.to_owned().into_boxed_str()))
+    }
+
+    fn center(selector: &str, cx: &mut VisualTestContext) -> Point<Pixels> {
+        bounds(selector, cx)
             .unwrap_or_else(|| panic!("{selector} was not rendered"))
             .center()
     }
 
-    fn click(selector: &'static str, cx: &mut VisualTestContext) {
+    fn click(selector: &str, cx: &mut VisualTestContext) {
         let at = center(selector, cx);
         cx.simulate_click(at, Modifiers::default());
         cx.run_until_parked();
@@ -570,10 +788,88 @@ mod tests {
                 .tabs
                 .items()
                 .iter()
-                .map(|tab| tab.view.read(cx).draft(cx).url)
+                .map(|tab| tab.view.read(cx).url(cx).to_string())
                 .collect();
             (urls, shell.tabs.active_index())
         })
+    }
+
+    fn write(dir: &Path, path: &str, text: &str) {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn request_file(name: &str, method: &str, url: &str) -> String {
+        format!("name = \"{name}\"\nmethod = \"{method}\"\nurl = \"{url}\"\n")
+    }
+
+    /// A collection folder: `get.toml`, and `users/` with `log-in.toml` and
+    /// a `bad.toml` that does not load.
+    fn collection_dir(test: &str) -> PathBuf {
+        let dir = scratch(&format!("{test}-api"));
+        write(
+            &dir,
+            "collection.toml",
+            "version = 1\nid = \"0b6f6a3e-5d2c-4f1e-9a7b-3c8d2e1f4a50\"\nname = \"Demo\"\n",
+        );
+        write(
+            &dir,
+            "get.toml",
+            &request_file("Get items", "GET", "https://a.test/items"),
+        );
+        write(&dir, "users/folder.toml", "name = \"Users\"\n");
+        write(
+            &dir,
+            "users/log-in.toml",
+            &request_file("Log in", "POST", "https://a.test/login"),
+        );
+        write(&dir, "users/bad.toml", "name = \n");
+        dir
+    }
+
+    /// Opens the collection in `dir`, as the folder dialog does.
+    fn open_collection(shell: &Entity<Shell>, dir: &Path, cx: &mut VisualTestContext) {
+        let folder = dir.display().to_string();
+        cx.update(|_, cx| {
+            let view = shell.read(cx).collection_view.clone();
+            view.update(cx, |view, cx| view.open(folder, cx));
+        });
+        cx.run_until_parked();
+    }
+
+    /// What each tab shows: its title and whether it is edited and flagged.
+    fn tab_marks(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<(String, bool, bool)> {
+        let count = cx.update(|_, cx| shell.read(cx).tabs.items().len());
+        (0..count)
+            .map(|index| {
+                let name = cx.update(|_, cx| {
+                    let tab = &shell.read(cx).tabs.items()[index];
+                    tab.linked.as_ref().map(|linked| linked.name.clone())
+                });
+                (
+                    name.unwrap_or_default(),
+                    bounds(&format!("tab-edited-{index}"), cx).is_some(),
+                    bounds(&format!("tab-flag-{index}"), cx).is_some(),
+                )
+            })
+            .collect()
+    }
+
+    /// Lets real time pass, for the file watcher, until `done`.
+    fn wait_until(
+        cx: &mut VisualTestContext,
+        mut done: impl FnMut(&mut VisualTestContext) -> bool,
+    ) -> Duration {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            cx.run_until_parked();
+            if done(cx) {
+                return start.elapsed();
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("not done within 5 s");
     }
 
     /// Lets the delayed save run.
@@ -692,6 +988,199 @@ mod tests {
         wait_for_save(cx);
         assert!(cx.debug_bounds("notice").is_some(), "the save failed");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "theme = 3\n");
+    }
+
+    #[gpui_kit::test]
+    fn a_collection_opens_and_a_click_opens_a_request(cx: &mut TestAppContext) {
+        let config = scratch("tree");
+        let api = collection_dir("tree");
+        let (shell, cx) = open(&config, cx);
+        click("open-collection", cx);
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|_| Some(vec![api.clone()]));
+        cx.run_until_parked();
+
+        assert!(cx.debug_bounds("tree-get.toml").is_some());
+        assert!(cx.debug_bounds("tree-users/log-in.toml").is_none());
+        click("tree-users", cx);
+        // The file that does not load shows, with its error.
+        assert!(cx.debug_bounds("tree-users/bad.toml").is_some());
+        let bad = cx.update(|_, cx| {
+            let view = shell.read(cx).collection_view.read(cx);
+            view.tree()
+                .unwrap()
+                .node("users/bad.toml")
+                .unwrap()
+                .kind
+                .clone()
+        });
+        let NodeKind::Broken { error, .. } = bad else {
+            panic!("{bad:?}")
+        };
+        assert_eq!(
+            (error.path.as_str(), error.position.map(|p| p.line)),
+            ("users/bad.toml", Some(1))
+        );
+
+        // The blank tab takes the first request; the next gets a tab.
+        click("tree-users/log-in.toml", cx);
+        assert_eq!(tabs(&shell, cx), (vec!["https://a.test/login".into()], 0));
+        let method = cx.update(|_, cx| shell.read(cx).active().read(cx).method(cx));
+        assert_eq!(method, "POST");
+        click("tree-get.toml", cx);
+        click("tree-users/log-in.toml", cx);
+        assert_eq!(tabs(&shell, cx).1, 0);
+        assert_eq!(
+            tab_marks(&shell, cx),
+            [
+                ("Log in".into(), false, false),
+                ("Get items".into(), false, false)
+            ]
+        );
+
+        // The keys move in the tree, which kept the focus.
+        // Rows in order on disk: `bad.toml` is above `log-in.toml`.
+        cx.simulate_keystrokes("up up left up enter");
+        assert_eq!(tabs(&shell, cx).1, 1);
+        let expanded = cx.update(|_, cx| {
+            let view = shell.read(cx).collection_view.read(cx);
+            view.tree().unwrap().is_expanded("users")
+        });
+        assert!(!expanded);
+        // Enter put the focus on the URL.
+        cx.simulate_input("?page=2");
+        assert_eq!(tabs(&shell, cx).0[1], "https://a.test/items?page=2");
+        assert_eq!(tab_marks(&shell, cx)[1], ("Get items".into(), true, false));
+
+        wait_for_save(cx);
+        let state = AppFiles::new(&config).load_state().unwrap();
+        let folder = api.display().to_string();
+        assert_eq!(state.last_collection.as_ref(), Some(&folder));
+        assert_eq!(state.recent_collections, [folder]);
+        let links: Vec<_> = state
+            .tabs
+            .iter()
+            .map(|tab| tab.request.as_deref())
+            .collect();
+        assert_eq!(links, [Some("users/log-in.toml"), Some("get.toml")]);
+    }
+
+    #[gpui_kit::test]
+    fn the_last_collection_reopens_with_its_tabs(cx: &mut TestAppContext) {
+        let config = scratch("reopen");
+        let api = collection_dir("reopen");
+        let url_with_password = "https://ana:pw@a.test/items";
+        write(
+            &api,
+            "get.toml",
+            &request_file("Get items", "GET", url_with_password),
+        );
+        {
+            let (shell, cx) = open(&config, cx);
+            open_collection(&shell, &api, cx);
+            click("tree-get.toml", cx);
+            click("new-tab", cx);
+            cx.simulate_input("b.test");
+            wait_for_save(cx);
+        }
+
+        let (shell, cx) = open(&config, cx);
+        // The tab takes the whole URL from its file; the draft stays.
+        assert_eq!(
+            tabs(&shell, cx),
+            (vec![url_with_password.into(), "b.test".into()], 1)
+        );
+        assert_eq!(
+            tab_marks(&shell, cx),
+            [
+                ("Get items".into(), false, false),
+                (String::new(), false, false)
+            ]
+        );
+        assert!(cx.debug_bounds("tree-get.toml").is_some());
+    }
+
+    #[gpui_kit::test]
+    fn changes_on_disk_show_up_and_edits_are_kept(cx: &mut TestAppContext) {
+        let api = collection_dir("disk");
+        let (shell, cx) = open(&scratch("disk"), cx);
+        open_collection(&shell, &api, cx);
+        click("tree-get.toml", cx);
+        click("tree-users", cx);
+        click("tree-users/log-in.toml", cx);
+        // An edit in the second tab.
+        cx.update(|window, cx| {
+            let view = shell.read(cx).active().clone();
+            view.update(cx, |view, cx| {
+                view.set_request("POST", "https://a.test/login?mine", window, cx);
+            });
+        });
+
+        // Files written behind the app.
+        cx.executor().allow_parking();
+        write(
+            &api,
+            "get.toml",
+            &request_file("Get items", "PUT", "https://a.test/v2/items"),
+        );
+        write(
+            &api,
+            "users/log-in.toml",
+            &request_file("Log in", "POST", "https://a.test/v2/login"),
+        );
+        write(
+            &api,
+            "new.toml",
+            &request_file("New", "GET", "https://a.test/new"),
+        );
+        let took = wait_until(cx, |cx| cx.debug_bounds("tree-new.toml").is_some());
+        assert!(took < Duration::from_secs(1), "{took:?}");
+        assert_eq!(
+            tabs(&shell, cx).0,
+            ["https://a.test/v2/items", "https://a.test/login?mine"]
+        );
+        let method = cx.update(|_, cx| shell.read(cx).tabs.items()[0].view.read(cx).method(cx));
+        assert_eq!(method, "PUT");
+        assert_eq!(
+            tab_marks(&shell, cx),
+            [
+                ("Get items".into(), false, false),
+                ("Log in".into(), true, true)
+            ]
+        );
+
+        // A file that goes, or breaks, flags its tab.
+        std::fs::remove_file(api.join("get.toml")).unwrap();
+        write(&api, "users/log-in.toml", "name = \n");
+        wait_until(cx, |cx| cx.debug_bounds("tree-get.toml").is_none());
+        let flags = cx.update(|_, cx| {
+            shell
+                .read(cx)
+                .tabs
+                .items()
+                .iter()
+                .map(|tab| tab.linked.as_ref().unwrap().flag().cloned())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(flags[0], Some(DiskFlag::Removed));
+        assert!(
+            matches!(&flags[1], Some(DiskFlag::Broken(why)) if why.starts_with("users/log-in.toml:1:")),
+            "{flags:?}"
+        );
+        // The tabs keep what they showed.
+        assert_eq!(
+            tabs(&shell, cx).0,
+            ["https://a.test/v2/items", "https://a.test/login?mine"]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_folder_without_a_collection_shows_a_notice(cx: &mut TestAppContext) {
+        let (shell, cx) = open(&scratch("not-a-collection"), cx);
+        let empty = scratch("not-a-collection-api");
+        open_collection(&shell, &empty, cx);
+        assert!(cx.debug_bounds("notice").is_some());
+        assert!(cx.debug_bounds("open-collection").is_some());
     }
 
     #[gpui_kit::test]
