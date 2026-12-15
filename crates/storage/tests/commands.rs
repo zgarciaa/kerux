@@ -245,6 +245,29 @@ fn create_request_in_a_folder_with_an_order() {
 }
 
 #[test]
+fn a_blank_new_request_saves_and_loads_back() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("commands")
+        .join("blank-request");
+    if dir.exists() {
+        fs::remove_dir_all(&dir).unwrap();
+    }
+    copy_dir(&basic(), &dir);
+    let mut c = FolderStorage.open(&dir).unwrap();
+    let commands = Commands::new(&FolderStorage, &Permanent);
+    let path = commands
+        .create_request(&mut c, "", Request::new("Blank"), None)
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.join(&path)).unwrap(),
+        "name = \"Blank\"\nmethod = \"GET\"\nurl = \"\"\n"
+    );
+    let reloaded = FolderStorage.open(&dir).unwrap();
+    assert!(reloaded.errors().is_empty(), "{:?}", reloaded.errors());
+    assert_eq!(reloaded, c);
+}
+
+#[test]
 fn create_request_at_an_index_and_with_a_taken_name() {
     let c = check("create-request-index", &[], |commands, c| {
         let path = commands

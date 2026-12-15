@@ -34,6 +34,26 @@ pub struct Request {
     pub asserts: Vec<Assert>,
 }
 
+impl Request {
+    /// A new request named `name`: `GET`, no URL yet, the auth of its
+    /// folder.
+    pub fn new(name: impl Into<String>) -> Self {
+        Request {
+            name: name.into(),
+            description: None,
+            method: Method("GET".to_owned()),
+            url: String::new(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            variables: Variables::default(),
+            auth: Auth::Inherit,
+            body: None,
+            scripts: Scripts::default(),
+            asserts: Vec::new(),
+        }
+    }
+}
+
 /// An HTTP method token (RFC 9110 `token`): `GET`, `POST` or a custom one,
 /// kept as written (methods are case-sensitive).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
