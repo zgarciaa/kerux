@@ -334,6 +334,25 @@ impl Collection {
         None
     }
 
+    /// The entry at `path`, relative to the collection folder with `/`
+    /// separators: a request file (`users/create-user.toml`), a folder
+    /// (`users`) or a broken one of either.
+    pub fn item(&self, path: &str) -> Option<&Item> {
+        let mut items = &self.items;
+        let mut parts = path.split('/').peekable();
+        while let Some(part) = parts.next() {
+            let item = items.iter().find(|item| item.disk_name() == part)?;
+            if parts.peek().is_none() {
+                return Some(item);
+            }
+            match item {
+                Item::Folder(folder) => items = &folder.items,
+                _ => return None,
+            }
+        }
+        None
+    }
+
     /// Every request that loaded, with its path, depth first in display
     /// order. Broken entries are left out: see [`Collection::errors`].
     pub fn requests(&self) -> Vec<(String, &Request)> {
@@ -523,6 +542,12 @@ mod tests {
             "nope/x.toml",
         ] {
             assert!(collection.request(missing).is_none(), "{missing:?}");
+        }
+        let kind = |path| collection.item(path).map(Item::kind);
+        assert_eq!(kind("users/admin"), Some(EntryKind::Folder));
+        assert_eq!(kind("users/admin/purge.toml"), Some(EntryKind::Request));
+        for missing in ["", "users/", "get-items.toml/x", "users/nope"] {
+            assert_eq!(kind(missing), None, "{missing:?}");
         }
         let (folders, purge) = collection
             .request_with_folders("users/admin/purge.toml")

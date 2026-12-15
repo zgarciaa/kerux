@@ -3,3 +3,4 @@
 
 pub mod json;
 pub mod tabs;
+pub mod tree;
