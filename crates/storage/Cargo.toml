@@ -15,6 +15,12 @@ toml_edit.workspace = true
 keyring-core.workspace = true
 rusqlite.workspace = true
 directories.workspace = true
+notify = { workspace = true, optional = true }
+
+[features]
+# `Watcher`: changes made to a collection folder outside the app. The GUI's
+# only: the `kerux` binary goes without notify.
+watch = ["dep:notify"]
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store.workspace = true

@@ -80,6 +80,12 @@ zbus-secret-service-keyring-store = { version = "1", default-features = false, f
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
 directories = "6"
 
+# Watching a collection folder for changes made outside the app
+# (kerux-storage's `watch` feature, which only kerux-gui turns on). Already in
+# kerux-gui's tree through gpui-component, same version and features: no new
+# package; the `kerux` binary goes without it (approved 2026-12-09).
+notify = "=9.0.0"
+
 # HTTP client (kerux-http). rustls only, no OpenSSL; the crypto provider is
 # ring, already in the tree through GPUI, instead of reqwest's default
 # aws-lc-rs. Certificates are checked against the OS store
