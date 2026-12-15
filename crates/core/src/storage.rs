@@ -119,7 +119,7 @@ impl fmt::Display for WriteError {
         match self {
             WriteError::Conflict { path } => write!(
                 f,
-                "{path}: changed on disk since it was loaded; reload the collection,                  nothing was overwritten"
+                "{path}: changed on disk since it was loaded; reload the collection, nothing was overwritten"
             ),
             WriteError::Exists { path } => write!(f, "{path}: already exists"),
             WriteError::Io { path, message } => write!(f, "{path}: {message}"),
