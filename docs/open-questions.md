@@ -187,6 +187,10 @@ jar per collection, kept in memory for the session in v0.1.
 
 **Delete: trash or permanent?** *Answered 2026-12-01:* the OS trash (`trash`
 crate) in the GUI; permanent in `core` commands used by tests and the CLI.
+*Amended 2026-12-15:* the `trash` crate is unmaintained since 5.4.2, so
+`kerux-storage` has its own `OsTrash` behind the GUI's `os-trash` feature
+(Phase 2 [milestone 5](phase-2/m05-tree-edit.md)): the Recycle Bin, the
+macOS Trash, and the freedesktop.org trash, with no new package.
 
 ### Q22
 
