@@ -29,7 +29,7 @@ use gpui_kit::{
     App, AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions,
     actions, px, size,
 };
-use kerux_storage::{AppFiles, FolderStorage, config_dir};
+use kerux_storage::{AppFiles, FolderStorage, OsTrash, config_dir};
 use store::Store;
 
 actions!(
@@ -64,7 +64,18 @@ actions!(
         /// Expand the selected folder, or select its first entry.
         SelectChild,
         /// Open the selected request, or expand or collapse the selected folder.
-        OpenSelected
+        OpenSelected,
+        /// Make a request in the collection, in the selected folder; a new
+        /// tab when no collection is open.
+        NewRequest,
+        /// Edit the name of the selected request or folder in the tree.
+        RenameSelected,
+        /// Keep the name being edited in the tree.
+        ConfirmRename,
+        /// Drop the name being edited in the tree.
+        CancelRename,
+        /// Delete the selected request or folder, after asking.
+        DeleteSelected
     ]
 );
 
@@ -123,7 +134,17 @@ pub fn run() {
                 ..TitleBar::window_options()
             };
             let (window, shell) = gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| Shell::new(client, storage, loaded, preload, window, cx))
+                cx.new(|cx| {
+                    Shell::new(
+                        client,
+                        storage,
+                        Arc::new(OsTrash),
+                        loaded,
+                        preload,
+                        window,
+                        cx,
+                    )
+                })
             })
             .expect("failed to open the main window");
             cx.activate(true);

@@ -25,14 +25,14 @@ use gpui_kit::{
 use kerux_core::app::{Draft, FONT_SIZES, Settings, ThemeChoice};
 use kerux_core::model::Item;
 use kerux_core::view::tabs::{DiskFlag, Linked, Tabs, draft_title};
-use kerux_core::{HttpClient, Storage};
+use kerux_core::{HttpClient, Storage, Trash};
 
-use crate::collection_view::{CollectionEvent, CollectionView, Preload};
+use crate::collection_view::{CollectionEvent, CollectionView, Edited, Preload};
 use crate::split::{DragSidebar, Layout, sidebar_handle};
 use crate::store::{Loaded, SaveFailed, Store};
 use crate::{
-    CloseTab, DarkTheme, LargerText, LightTheme, NewTab, OpenCollection, RequestView, SmallerText,
-    SystemTheme, bench, theme,
+    CloseTab, DarkTheme, LargerText, LightTheme, NewRequest, NewTab, OpenCollection, RequestView,
+    SmallerText, SystemTheme, bench, theme,
 };
 
 /// Key context of the window, for key bindings.
@@ -75,6 +75,7 @@ impl Shell {
     pub(crate) fn new(
         client: Arc<dyn HttpClient>,
         storage: Arc<dyn Storage>,
+        trash: Arc<dyn Trash>,
         loaded: Loaded,
         preload: Option<Preload>,
         window: &mut Window,
@@ -84,7 +85,7 @@ impl Shell {
         let store = Store::new(loaded, cx);
         let state = store.read(cx).state().clone();
         let layout = cx.new(|_| Layout::new(&state));
-        let collection_view = cx.new(|cx| CollectionView::new(storage, store.clone(), cx));
+        let collection_view = cx.new(|cx| CollectionView::new(storage, trash, store.clone(), cx));
 
         let open = state
             .tabs
@@ -184,6 +185,53 @@ impl Shell {
             CollectionEvent::OpenRequest { path, focus } => {
                 self.open_request(path, *focus, window, cx);
             }
+            CollectionEvent::Edited(edited) => self.on_edited(edited, window, cx),
+        }
+    }
+
+    /// An edit of the tree is done: the tabs of its requests follow it.
+    fn on_edited(&mut self, edited: &Edited, window: &mut Window, cx: &mut Context<Self>) {
+        match edited {
+            Edited::Moved { from, to, before } => {
+                if let Some(after) = self.collection_view.read(cx).collection() {
+                    for tab in self.tabs.items_mut() {
+                        if let Some(linked) = &mut tab.linked {
+                            linked.moved(from, to, before, after);
+                        }
+                    }
+                }
+            }
+            // Its tabs without edits close; the others become drafts.
+            Edited::Deleted { path } => {
+                for index in (0..self.tabs.items().len()).rev() {
+                    let tab = &self.tabs.items()[index];
+                    let Some(linked) = tab.linked.as_ref().filter(|linked| linked.is_in(path))
+                    else {
+                        continue;
+                    };
+                    let view = tab.view.read(cx);
+                    if linked.is_edited(view.method(cx), &view.url(cx)) {
+                        self.tabs.items_mut()[index].linked = None;
+                    } else {
+                        self.close_tab(index, window, cx);
+                    }
+                }
+            }
+            Edited::NewRequest { .. } | Edited::Other => {}
+        }
+        self.reload_tabs(window, cx);
+        if let Edited::NewRequest { path } = edited {
+            self.open_request(path, true, window, cx);
+        }
+    }
+
+    /// Mod+N: a request in the collection, or a tab without one.
+    fn new_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let made = self
+            .collection_view
+            .update(cx, |view, cx| view.new_request(window, cx));
+        if !made {
+            self.new_tab(window, cx);
         }
     }
 
@@ -645,6 +693,9 @@ impl Render for Shell {
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
+            .on_action(cx.listener(|this, _: &NewRequest, window, cx| {
+                this.new_request(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &OpenCollection, _, cx| {
                 this.collection_view
                     .update(cx, |view, cx| view.prompt_open(cx));
@@ -715,6 +766,16 @@ mod tests {
         }
     }
 
+    /// The OS trash of the tests: the `trash` folder next to the config.
+    struct TestTrash(PathBuf);
+
+    impl Trash for TestTrash {
+        fn remove(&self, path: &Path) -> std::io::Result<()> {
+            std::fs::create_dir_all(&self.0)?;
+            std::fs::rename(path, self.0.join(path.file_name().unwrap()))
+        }
+    }
+
     /// An empty config folder.
     fn scratch(test: &str) -> PathBuf {
         let dir = std::env::temp_dir()
@@ -739,6 +800,7 @@ mod tests {
                 Shell::new(
                     Arc::new(NoClient),
                     Arc::new(FolderStorage),
+                    Arc::new(TestTrash(dir.join("trash"))),
                     loaded,
                     None,
                     window,
@@ -1181,6 +1243,334 @@ mod tests {
         open_collection(&shell, &empty, cx);
         assert!(cx.debug_bounds("notice").is_some());
         assert!(cx.debug_bounds("open-collection").is_some());
+    }
+
+    fn read(dir: &Path, path: &str) -> String {
+        std::fs::read_to_string(dir.join(path)).unwrap_or_else(|err| panic!("{path}: {err}"))
+    }
+
+    /// The tree's rows, by path.
+    fn tree_rows(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
+        cx.update(|_, cx| {
+            let view = shell.read(cx).collection_view.read(cx);
+            let tree = view.tree().unwrap();
+            (0..tree.len())
+                .map(|index| tree.row(index).unwrap().node.path.clone())
+                .collect()
+        })
+    }
+
+    /// What each tab is linked to: its path, or `None` for a draft.
+    fn tab_links(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<Option<String>> {
+        cx.update(|_, cx| {
+            shell
+                .read(cx)
+                .tabs
+                .items()
+                .iter()
+                .map(|tab| tab.linked.as_ref().map(|linked| linked.path.clone()))
+                .collect()
+        })
+    }
+
+    fn double_click(selector: &str, cx: &mut VisualTestContext) {
+        let position = center(selector, cx);
+        for click_count in [1, 2] {
+            cx.simulate_event(gpui_kit::MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_event(gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count,
+            });
+        }
+        cx.run_until_parked();
+    }
+
+    /// Drags the row `from` and drops it at `fraction` of the height of the
+    /// row `to`, or below the rows.
+    fn drag_row(from: &str, to: Option<&str>, fraction: f32, cx: &mut VisualTestContext) {
+        let start = center(from, cx);
+        let end = match to {
+            Some(to) => {
+                let row = bounds(to, cx).unwrap();
+                point(row.center().x, row.top() + row.size.height * fraction)
+            }
+            None => {
+                let list = bounds("tree-drop", cx).unwrap();
+                point(list.center().x, list.bottom() - px(4.))
+            }
+        };
+        let none = Modifiers::default();
+        cx.simulate_mouse_down(start, MouseButton::Left, none);
+        cx.simulate_mouse_move(start + point(px(0.), px(6.)), MouseButton::Left, none);
+        cx.simulate_mouse_move(end, MouseButton::Left, none);
+        cx.simulate_mouse_up(end, MouseButton::Left, none);
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn new_requests_and_folders_are_named_in_a_prompt(cx: &mut TestAppContext) {
+        let api = collection_dir("new");
+        let (shell, cx) = open(&scratch("new"), cx);
+        open_collection(&shell, &api, cx);
+        // The edits write files: the watcher calls from its thread.
+        cx.executor().allow_parking();
+        click("tree-users", cx);
+
+        // Mod+N: in the selected folder; the new request opens in a tab.
+        cx.simulate_keystrokes(keymap::NEW_REQUEST);
+        assert!(cx.debug_bounds("name-input").is_some());
+        cx.simulate_input("Find user");
+        cx.simulate_keystrokes("enter");
+        assert!(cx.debug_bounds("name-input").is_none());
+        assert_eq!(
+            read(&api, "users/find-user.toml"),
+            "name = \"Find user\"\nmethod = \"GET\"\nurl = \"\"\n"
+        );
+        assert_eq!(tab_links(&shell, cx), [Some("users/find-user.toml".into())]);
+        // The tab's URL has the focus.
+        cx.simulate_input("https://a.test/users");
+        assert_eq!(tabs(&shell, cx).0, ["https://a.test/users"]);
+
+        // A folder, from a row's context menu: New request…, New folder….
+        let at = center("tree-get.toml", cx);
+        cx.simulate_event(gpui_kit::MouseDownEvent {
+            button: MouseButton::Right,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui_kit::MouseUpEvent {
+            button: MouseButton::Right,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down down enter");
+        assert!(cx.debug_bounds("name-input").is_some());
+        cx.simulate_input("Reports");
+        click("create-new", cx);
+        assert_eq!(read(&api, "reports/folder.toml"), "name = \"Reports\"\n");
+        assert!(tree_rows(&shell, cx).contains(&"reports".to_owned()));
+
+        // Nothing is made without a name, or after Esc.
+        cx.simulate_keystrokes(keymap::NEW_REQUEST);
+        cx.simulate_keystrokes("enter");
+        assert!(cx.debug_bounds("name-input").is_some(), "still asking");
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds("name-input").is_none());
+        let rows = tree_rows(&shell, cx).len();
+        assert_eq!(rows, 6, "{:?}", tree_rows(&shell, cx));
+    }
+
+    #[gpui_kit::test]
+    fn names_are_edited_in_their_row(cx: &mut TestAppContext) {
+        let api = collection_dir("rename");
+        let (shell, cx) = open(&scratch("rename"), cx);
+        open_collection(&shell, &api, cx);
+        // The edits write files: the watcher calls from its thread.
+        cx.executor().allow_parking();
+        click("tree-users", cx);
+        click("tree-users/log-in.toml", cx);
+
+        // F2 on the selected request; the tab follows the file.
+        cx.simulate_keystrokes("f2");
+        assert!(cx.debug_bounds("rename-input").is_some());
+        cx.simulate_input("Sign in");
+        cx.simulate_keystrokes("enter");
+        assert!(cx.debug_bounds("rename-input").is_none());
+        assert!(!api.join("users/log-in.toml").exists());
+        assert_eq!(
+            read(&api, "users/sign-in.toml"),
+            request_file("Sign in", "POST", "https://a.test/login")
+        );
+        assert_eq!(tab_links(&shell, cx), [Some("users/sign-in.toml".into())]);
+        assert_eq!(tab_marks(&shell, cx), [("Sign in".into(), false, false)]);
+        // Enter went to the name, not to the tree, which has the focus and
+        // the renamed request selected.
+        let selected = cx.update(|_, cx| {
+            let view = shell.read(cx).collection_view.read(cx);
+            view.tree()
+                .unwrap()
+                .selected()
+                .map(|node| node.path.clone())
+        });
+        assert_eq!(selected.as_deref(), Some("users/sign-in.toml"));
+        cx.simulate_input("x");
+        assert_eq!(tabs(&shell, cx).0, ["https://a.test/login"]);
+
+        // Esc keeps the name.
+        cx.simulate_keystrokes("f2");
+        cx.simulate_input("Nope");
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds("rename-input").is_none());
+        assert!(api.join("users/sign-in.toml").exists());
+
+        // A double click on a folder; its requests' tabs follow it, edits
+        // and all.
+        cx.update(|window, cx| {
+            let view = shell.read(cx).active().clone();
+            view.update(cx, |view, cx| {
+                view.set_request("POST", "https://a.test/login?mine", window, cx);
+            });
+        });
+        double_click("tree-users", cx);
+        assert!(cx.debug_bounds("rename-input").is_some());
+        cx.simulate_input("Team");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(read(&api, "team/folder.toml"), "name = \"Team\"\n");
+        assert!(api.join("team/sign-in.toml").exists() && !api.join("users").exists());
+        assert_eq!(tab_links(&shell, cx), [Some("team/sign-in.toml".into())]);
+        assert_eq!(tab_marks(&shell, cx), [("Sign in".into(), true, false)]);
+        assert_eq!(tabs(&shell, cx).0, ["https://a.test/login?mine"]);
+    }
+
+    #[gpui_kit::test]
+    fn drag_and_drop_reorders_and_moves(cx: &mut TestAppContext) {
+        let api = collection_dir("drag");
+        write(
+            &api,
+            "post.toml",
+            &request_file("Post item", "POST", "https://a.test/items"),
+        );
+        let (shell, cx) = open(&scratch("drag"), cx);
+        open_collection(&shell, &api, cx);
+        // The edits write files: the watcher calls from its thread.
+        cx.executor().allow_parking();
+        click("tree-get.toml", cx);
+        let collection_file = read(&api, "collection.toml");
+        assert_eq!(tree_rows(&shell, cx), ["get.toml", "post.toml", "users"]);
+
+        // Within a folder: only its `order` changes.
+        drag_row("tree-post.toml", Some("tree-get.toml"), 0.2, cx);
+        assert_eq!(tree_rows(&shell, cx), ["post.toml", "get.toml", "users"]);
+        assert_eq!(
+            read(&api, "collection.toml"),
+            format!(
+                "{collection_file}order = [\n  \"post.toml\",\n  \"get.toml\",\n  \"users/\",\n]\n"
+            )
+        );
+        assert_eq!(
+            read(&api, "get.toml"),
+            request_file("Get items", "GET", "https://a.test/items")
+        );
+
+        // Into a folder (the middle of its row); the tab follows.
+        drag_row("tree-get.toml", Some("tree-users"), 0.5, cx);
+        assert!(!api.join("get.toml").exists());
+        assert_eq!(
+            read(&api, "users/get.toml"),
+            request_file("Get items", "GET", "https://a.test/items")
+        );
+        assert_eq!(tab_links(&shell, cx), [Some("users/get.toml".into())]);
+        assert_eq!(tab_marks(&shell, cx), [("Get items".into(), false, false)]);
+
+        // Out of it, below the last row: last at the top level.
+        drag_row("tree-users/get.toml", None, 0., cx);
+        assert!(api.join("get.toml").exists());
+        let rows = tree_rows(&shell, cx);
+        assert_eq!(
+            (rows.first(), rows.last()),
+            (Some(&"post.toml".into()), Some(&"get.toml".into()))
+        );
+
+        // A folder does not go into itself.
+        drag_row("tree-users", Some("tree-users/log-in.toml"), 0.5, cx);
+        assert!(api.join("users/log-in.toml").exists());
+    }
+
+    #[gpui_kit::test]
+    fn deleting_asks_and_goes_to_the_trash(cx: &mut TestAppContext) {
+        let config = scratch("delete");
+        let api = collection_dir("delete");
+        let (shell, cx) = open(&config, cx);
+        open_collection(&shell, &api, cx);
+        // The edits write files: the watcher calls from its thread.
+        cx.executor().allow_parking();
+        click("tree-get.toml", cx);
+        click("tree-users", cx);
+        click("tree-users/log-in.toml", cx);
+        cx.update(|window, cx| {
+            let view = shell.read(cx).active().clone();
+            view.update(cx, |view, cx| {
+                view.set_request("POST", "https://a.test/login?mine", window, cx);
+            });
+        });
+
+        // Esc keeps it.
+        click("tree-get.toml", cx);
+        cx.simulate_keystrokes(keymap::DELETE);
+        cx.simulate_keystrokes("escape");
+        assert!(api.join("get.toml").exists());
+
+        // Enter deletes it, to the trash; its tab closes.
+        cx.simulate_keystrokes(keymap::DELETE);
+        cx.simulate_keystrokes("enter");
+        assert!(!api.join("get.toml").exists());
+        assert_eq!(
+            read(&config, "trash/get.toml"),
+            request_file("Get items", "GET", "https://a.test/items")
+        );
+        assert_eq!(tab_links(&shell, cx), [Some("users/log-in.toml".into())]);
+
+        // A folder goes whole, the broken file in it too; a tab with edits
+        // stays, as a draft.
+        click("tree-users", cx);
+        cx.simulate_keystrokes(keymap::DELETE);
+        cx.simulate_keystrokes("enter");
+        assert!(!api.join("users").exists());
+        assert_eq!(read(&config, "trash/users/bad.toml"), "name = \n");
+        assert_eq!(tab_links(&shell, cx), [None]);
+        assert_eq!(tabs(&shell, cx).0, ["https://a.test/login?mine"]);
+        assert!(tree_rows(&shell, cx).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn a_conflict_shows_a_notice_and_overwrites_nothing(cx: &mut TestAppContext) {
+        let api = collection_dir("conflict");
+        let (shell, cx) = open(&scratch("conflict"), cx);
+        open_collection(&shell, &api, cx);
+        // The edits write files: the watcher calls from its thread.
+        cx.executor().allow_parking();
+        assert!(cx.debug_bounds("notice").is_none());
+
+        // The file changes behind the app, and a rename runs before the
+        // collection reloads.
+        let theirs = request_file("Get them", "PUT", "https://a.test/v2/items");
+        write(&api, "get.toml", &theirs);
+        cx.update(|_, cx| {
+            let view = shell.read(cx).collection_view.clone();
+            view.update(cx, |view, cx| {
+                view.edit(
+                    crate::collection_view::Edit::Rename {
+                        path: "get.toml".into(),
+                        name: "Fetch items".into(),
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("notice").is_some());
+        let notice = cx.update(|_, cx| shell.read(cx).notice.clone().unwrap());
+        assert!(notice.starts_with("get.toml changed on disk"), "{notice}");
+        assert_eq!(read(&api, "get.toml"), theirs);
+        assert!(!api.join("fetch-items.toml").exists());
+        // The collection loaded again: the tree has their name.
+        let name = cx.update(|_, cx| {
+            let view = shell.read(cx).collection_view.read(cx);
+            view.tree().unwrap().node("get.toml").unwrap().name.clone()
+        });
+        assert_eq!(name, "Get them");
     }
 
     #[gpui_kit::test]

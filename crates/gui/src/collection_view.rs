@@ -5,36 +5,56 @@
 //! rows in a virtualized list. Collections load through `Storage` on the
 //! background executor, and a [`Watcher`] reloads the open one when its
 //! files change on disk.
+//!
+//! Editing the tree (Phase 2, milestone 5): new requests and folders, rename,
+//! move by drag and drop, delete. Each is a `kerux_core::commands` command,
+//! run on the background executor one after the other on a copy of the
+//! collection; this view adds the prompts and the drag feedback. A command
+//! that fails (a file changed on disk: a conflict) shows why, and the
+//! collection loads again from disk.
 
+use std::cell::Cell;
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _,
-    button::{Button, ButtonVariants as _},
-    menu::{DropdownMenu as _, PopupMenuItem},
+    ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _,
+    button::{Button, ButtonVariant, ButtonVariants as _},
+    dialog::{DialogButtonProps, DialogFooter},
+    input::{Input, InputEvent, InputState},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     tooltip::Tooltip,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions,
-    Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
-    UniformListScrollHandle, Window, div, px, uniform_list,
+    AnyElement, App, AppContext as _, ClickEvent, Context, DragMoveEvent, Entity, EventEmitter,
+    FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, PathPromptOptions, Pixels, Point, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
+    WeakEntity, Window, div, px, uniform_list,
 };
-use kerux_core::model::Collection;
-use kerux_core::view::tree::{Move, NodeKind, Tree};
-use kerux_core::{OpenError, Storage};
+use kerux_core::commands::{CommandError, Commands};
+use kerux_core::model::{Collection, EntryKind, Request};
+use kerux_core::view::tree::{Destination, Move, NodeKind, Place, Tree};
+use kerux_core::{OpenError, Storage, Trash};
 use kerux_storage::Watcher;
 
 use crate::signal::Signal;
 use crate::store::Store;
-use crate::{OpenSelected, SelectChild, SelectNext, SelectParent, SelectPrevious, bench, theme};
+use crate::{
+    CancelRename, ConfirmRename, DeleteSelected, OpenSelected, RenameSelected, SelectChild,
+    SelectNext, SelectParent, SelectPrevious, bench, theme,
+};
 
 /// Key context of the tree, for key bindings.
 pub(crate) const KEY_CONTEXT: &str = "CollectionTree";
+
+/// Key context of the name being edited in the tree.
+pub(crate) const RENAME_CONTEXT: &str = "TreeRename";
 
 /// How long the files must stay still before the collection reloads: a
 /// `git checkout` is one reload, and a change shows well within 1 s.
@@ -45,15 +65,109 @@ const DEBOUNCE: Duration = Duration::from_millis(150);
 const BENCH_SCROLL_STEPS: usize = 20;
 
 /// What the panel tells the shell.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CollectionEvent {
     /// The collection in `folder` was opened, or loaded again after a change
     /// on disk (`reloaded`).
     Loaded { folder: String, reloaded: bool },
-    /// A collection did not open, or the open one did not reload: why.
+    /// A collection did not open, the open one did not reload, or an edit
+    /// failed: why.
     Failed(String),
     /// Show the request at `path` in a tab; `focus` its editor.
     OpenRequest { path: String, focus: bool },
+    /// An edit of the tree is done; the collection has it.
+    Edited(Edited),
+}
+
+/// A done edit, for the tabs that show its requests.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Edited {
+    /// A new request, at `path`.
+    NewRequest { path: String },
+    /// A new folder, or a reorder: no tab changes.
+    Other,
+    /// The request or folder at `from` is now at `to`; `before`: the
+    /// collection before the edit.
+    Moved {
+        from: String,
+        to: String,
+        before: Box<Collection>,
+    },
+    /// The request or folder at `path` is gone.
+    Deleted { path: String },
+}
+
+/// A change to the tree: one `core` command.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Edit {
+    NewRequest { dir: String, name: String },
+    NewFolder { dir: String, name: String },
+    Rename { path: String, name: String },
+    Move { path: String, to: Destination },
+    Delete { path: String },
+}
+
+impl Edit {
+    /// Runs the command on `collection`. Returns the path of the entry it
+    /// made, renamed or moved, as the tree knows it (no `/` at the end).
+    fn run(
+        &self,
+        commands: Commands<'_>,
+        collection: &mut Collection,
+    ) -> Result<Option<String>, CommandError> {
+        let path = match self {
+            Edit::NewRequest { dir, name } => {
+                commands.create_request(collection, dir, Request::new(name.clone()), None)
+            }
+            Edit::NewFolder { dir, name } => commands.create_folder(collection, dir, name, None),
+            Edit::Rename { path, name } => commands.rename(collection, path, name),
+            Edit::Move { path, to } => commands.move_to(collection, path, &to.dir, to.index),
+            Edit::Delete { path } => return commands.delete(collection, path).map(|()| None),
+        }?;
+        Ok(Some(path.trim_end_matches('/').to_owned()))
+    }
+}
+
+/// What a dialog's button and its Enter do: `false` keeps it open.
+type Submit = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
+
+/// A tree entry being dragged; it draws itself under the pointer.
+#[derive(Clone, Debug)]
+struct DraggedEntry {
+    path: String,
+    name: SharedString,
+}
+
+impl Render for DraggedEntry {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .child(self.name.clone())
+    }
+}
+
+/// Where the dragged entry would go if dropped now, as the tree shows it.
+#[derive(Clone, Debug, PartialEq)]
+struct DropHint {
+    /// The row under the pointer; `None` below the last row.
+    target: Option<String>,
+    place: Place,
+    to: Destination,
+}
+
+/// The name being edited in a row.
+struct Renaming {
+    path: String,
+    input: Entity<InputState>,
+    /// A click elsewhere keeps the name.
+    _blur: Subscription,
 }
 
 /// Why a collection is being loaded.
@@ -123,6 +237,7 @@ struct Opened {
 
 pub(crate) struct CollectionView {
     storage: Arc<dyn Storage>,
+    trash: Arc<dyn Trash>,
     store: Entity<Store>,
     focus_handle: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -135,6 +250,12 @@ pub(crate) struct CollectionView {
     bench_open: bool,
     /// Jumps left of a bench `scroll-tree`.
     bench_scroll_left: usize,
+    /// Edits waiting for the one running.
+    edits: VecDeque<Edit>,
+    /// The edit running on the background executor.
+    editing: Option<Task<()>>,
+    renaming: Option<Renaming>,
+    drop_hint: Option<DropHint>,
 }
 
 impl EventEmitter<CollectionEvent> for CollectionView {}
@@ -142,11 +263,13 @@ impl EventEmitter<CollectionEvent> for CollectionView {}
 impl CollectionView {
     pub(crate) fn new(
         storage: Arc<dyn Storage>,
+        trash: Arc<dyn Trash>,
         store: Entity<Store>,
         cx: &mut Context<Self>,
     ) -> Self {
         CollectionView {
             storage,
+            trash,
             store,
             focus_handle: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
@@ -155,6 +278,10 @@ impl CollectionView {
             load: None,
             bench_open: false,
             bench_scroll_left: 0,
+            edits: VecDeque::new(),
+            editing: None,
+            renaming: None,
+            drop_hint: None,
         }
     }
 
@@ -280,6 +407,13 @@ impl CollectionView {
             Some(open) if why == Load::Reload && open.folder == folder => {
                 open.tree.reload(&collection);
                 open.collection = collection;
+                if self
+                    .renaming
+                    .as_ref()
+                    .is_some_and(|renaming| open.tree.node(&renaming.path).is_none())
+                {
+                    self.renaming = None;
+                }
                 open.tree.request_count()
             }
             _ => {
@@ -294,6 +428,8 @@ impl CollectionView {
                     _reloads: reloads,
                 });
                 self.scroll = UniformListScrollHandle::new();
+                self.renaming = None;
+                self.edits.clear();
                 requests
             }
         };
@@ -379,12 +515,374 @@ impl CollectionView {
     }
 
     /// A click on the row of `path`: selects it; a folder opens or closes, a
-    /// request shows in a tab.
-    fn click(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// request shows in a tab. A double click edits its name.
+    fn click(
+        &mut self,
+        path: &str,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.click_count() >= 2 {
+            self.start_rename(path, window, cx);
+            return;
+        }
         window.focus(&self.focus_handle, cx);
         let Some(open) = &mut self.open else { return };
         open.tree.select(path);
         self.activate(false, cx);
+    }
+
+    /// Queues `edit`; edits run one at a time, each on the collection the
+    /// one before it left.
+    pub(crate) fn edit(&mut self, edit: Edit, cx: &mut Context<Self>) {
+        self.edits.push_back(edit);
+        if self.editing.is_none() {
+            self.next_edit(cx);
+        }
+    }
+
+    fn next_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else {
+            self.edits.clear();
+            return;
+        };
+        let Some(edit) = self.edits.pop_front() else {
+            return;
+        };
+        let folder = open.folder.clone();
+        let before = open.collection.clone();
+        let storage = self.storage.clone();
+        let trash = self.trash.clone();
+        self.editing = Some(cx.spawn(async move |this, cx| {
+            let (before, after, edit, result) = cx
+                .background_spawn(async move {
+                    let mut after = before.clone();
+                    let result = edit.run(Commands::new(&*storage, &*trash), &mut after);
+                    (before, after, edit, result)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.edited(&folder, before, after, &edit, result, cx);
+            });
+        }));
+    }
+
+    fn edited(
+        &mut self,
+        folder: &str,
+        before: Collection,
+        after: Collection,
+        edit: &Edit,
+        result: Result<Option<String>, CommandError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.editing = None;
+        let Some(open) = self.open.as_mut().filter(|open| open.folder == folder) else {
+            self.edits.clear();
+            return;
+        };
+        let path = match result {
+            Ok(path) => path,
+            Err(err) => {
+                // What a failed command did before it failed is on disk, and
+                // only there.
+                self.edits.clear();
+                let why = match err {
+                    CommandError::Conflict { path } => format!(
+                        "{path} changed on disk since it was loaded: nothing was overwritten. \
+                         The collection was loaded again; try once more."
+                    ),
+                    err => format!("{err}. The collection was loaded again."),
+                };
+                cx.emit(CollectionEvent::Failed(why));
+                self.reload(cx);
+                return;
+            }
+        };
+        let row = open.tree.selected_row();
+        open.collection = after;
+        open.tree.reload(&open.collection);
+        let selected = match &path {
+            Some(path) => open.tree.select(path),
+            // The row after the deleted entry takes its place.
+            None => row
+                .map(|row| row.min(open.tree.len().saturating_sub(1)))
+                .and_then(|row| open.tree.row(row).map(|row| row.node.path.clone()))
+                .and_then(|path| open.tree.select(&path)),
+        };
+        if let Some(row) = selected {
+            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+        let done = match (edit, path) {
+            (Edit::NewRequest { .. }, Some(path)) => Edited::NewRequest { path },
+            (Edit::Rename { path: from, .. } | Edit::Move { path: from, .. }, Some(to))
+                if from.trim_end_matches('/') != to =>
+            {
+                Edited::Moved {
+                    from: from.clone(),
+                    to,
+                    before: Box::new(before),
+                }
+            }
+            (Edit::Delete { path }, _) => Edited::Deleted { path: path.clone() },
+            _ => Edited::Other,
+        };
+        cx.emit(CollectionEvent::Edited(done));
+        cx.notify();
+        self.next_edit(cx);
+    }
+
+    /// Asks for the name of a new request or folder, and makes it in the
+    /// folder at `dir` (`""`: the top level).
+    pub(crate) fn prompt_new(
+        &mut self,
+        kind: EntryKind,
+        dir: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.open.is_none() {
+            return;
+        }
+        let (title, placeholder) = match kind {
+            EntryKind::Request => ("New request", "Request name"),
+            EntryKind::Folder => ("New folder", "Folder name"),
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let this = cx.entity().downgrade();
+        let create: Submit = {
+            let input = input.clone();
+            Rc::new(move |_, cx| {
+                let name = input.read(cx).value().trim().to_owned();
+                if name.is_empty() {
+                    return false;
+                }
+                let dir = dir.clone();
+                let edit = match kind {
+                    EntryKind::Request => Edit::NewRequest { dir, name },
+                    EntryKind::Folder => Edit::NewFolder { dir, name },
+                };
+                let _ = this.update(cx, |this, cx| this.edit(edit, cx));
+                true
+            })
+        };
+        let first = Cell::new(true);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if first.replace(false) {
+                input.update(cx, |input, cx| input.focus(window, cx));
+            }
+            let on_ok = create.clone();
+            let on_click = create.clone();
+            dialog
+                .title(title)
+                .w(px(380.))
+                .child(
+                    div()
+                        .debug_selector(|| "name-input".into())
+                        .child(Input::new(&input)),
+                )
+                .on_ok(move |_, window, cx| on_ok(window, cx))
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("cancel-new")
+                                .label("Cancel")
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            div().debug_selector(|| "create-new".into()).child(
+                                Button::new("create-new")
+                                    .primary()
+                                    .label("Create")
+                                    .on_click(move |_, window, cx| {
+                                        if on_click(window, cx) {
+                                            window.close_dialog(cx);
+                                        }
+                                    }),
+                            ),
+                        ),
+                )
+        });
+    }
+
+    /// Mod+N: a new request in the selected folder, or in the folder of the
+    /// selected request. Returns whether a collection is open to have it.
+    pub(crate) fn new_request(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(open) = &self.open else {
+            return false;
+        };
+        let dir = open.tree.new_entry_dir().to_owned();
+        self.prompt_new(EntryKind::Request, dir, window, cx);
+        true
+    }
+
+    /// Edits the name of the entry at `path` in its row.
+    fn start_rename(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        let Some(node) = open.tree.node(path) else {
+            return;
+        };
+        if matches!(node.kind, NodeKind::Broken { .. }) {
+            return;
+        }
+        let name = node.name.clone();
+        if let Some(row) = open.tree.select(path) {
+            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
+        input.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.select_all(window, cx);
+        });
+        let blur = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::Blur) {
+                this.finish_rename(true, false, window, cx);
+            }
+        });
+        self.renaming = Some(Renaming {
+            path: path.to_owned(),
+            input,
+            _blur: blur,
+        });
+        cx.notify();
+    }
+
+    /// Ends the name edit: renames if `keep` and the name changed. `refocus`
+    /// puts the focus back on the tree (Enter, Esc; not a click elsewhere).
+    fn finish_rename(
+        &mut self,
+        keep: bool,
+        refocus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(renaming) = self.renaming.take() else {
+            return;
+        };
+        let name = renaming.input.read(cx).value().trim().to_owned();
+        let unchanged = self
+            .open
+            .as_ref()
+            .and_then(|open| open.tree.node(&renaming.path))
+            .is_none_or(|node| node.name == name);
+        if keep && !name.is_empty() && !unchanged {
+            self.edit(
+                Edit::Rename {
+                    path: renaming.path,
+                    name,
+                },
+                cx,
+            );
+        }
+        if refocus {
+            window.focus(&self.focus_handle, cx);
+        }
+        cx.notify();
+    }
+
+    /// Asks before deleting the entry at `path` to the trash.
+    fn confirm_delete(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(node) = self.open.as_ref().and_then(|open| open.tree.node(path)) else {
+            return;
+        };
+        let folder = node.is_folder()
+            || matches!(
+                node.kind,
+                NodeKind::Broken {
+                    kind: EntryKind::Folder,
+                    ..
+                }
+            );
+        let title: SharedString = if folder {
+            format!("Delete the folder “{}” and everything in it?", node.name).into()
+        } else {
+            format!("Delete “{}”?", node.name).into()
+        };
+        let path = path.to_owned();
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let path = path.clone();
+            let this = this.clone();
+            alert
+                .title(title.clone())
+                .description("It goes to the trash, where you can restore it.")
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text("Delete")
+                        .ok_variant(ButtonVariant::Danger)
+                        .show_cancel(true),
+                )
+                .on_ok(move |_, _, cx| {
+                    let path = path.clone();
+                    let _ = this.update(cx, |this, cx| this.edit(Edit::Delete { path }, cx));
+                    true
+                })
+        });
+    }
+
+    /// The selected entry's path, for the keys that act on it.
+    fn selected_path(&self) -> Option<String> {
+        Some(self.open.as_ref()?.tree.selected()?.path.clone())
+    }
+
+    /// The pointer moved during a drag: where the entry would go.
+    fn drag_move(&mut self, event: &DragMoveEvent<DraggedEntry>, cx: &mut Context<Self>) {
+        let position = event.event.position;
+        let hint = if event.bounds.contains(&position) {
+            let dragged = event.drag(cx).path.clone();
+            self.hint_at(&dragged, position - event.bounds.origin, cx)
+        } else {
+            None
+        };
+        if self.drop_hint != hint {
+            self.drop_hint = hint;
+            cx.notify();
+        }
+    }
+
+    /// Where `dragged` goes when dropped at `at`, from the list's top left.
+    fn hint_at(&self, dragged: &str, at: Point<Pixels>, cx: &App) -> Option<DropHint> {
+        let open = self.open.as_ref()?;
+        let scrolled = self.scroll.0.borrow().base_handle.offset().y;
+        let rows = ((at.y - scrolled) / row_height(cx)).max(0.);
+        // Truncation is the row; the rest is how far down in it.
+        let index = rows as usize;
+        let fraction = rows - index as f32;
+        match open.tree.row(index) {
+            Some(row) => {
+                let place = Place::at(row.node.is_folder(), fraction);
+                let to = open
+                    .tree
+                    .destination(dragged, Some(&row.node.path), place)?;
+                Some(DropHint {
+                    target: Some(row.node.path.clone()),
+                    place,
+                    to,
+                })
+            }
+            None => {
+                let to = open.tree.destination(dragged, None, Place::After)?;
+                Some(DropHint {
+                    target: None,
+                    place: Place::After,
+                    to,
+                })
+            }
+        }
+    }
+
+    fn drop_entry(&mut self, entry: &DraggedEntry, cx: &mut Context<Self>) {
+        if let Some(hint) = self.drop_hint.take() {
+            self.edit(
+                Edit::Move {
+                    path: entry.path.clone(),
+                    to: hint.to,
+                },
+                cx,
+            );
+        }
+        cx.notify();
     }
 
     /// What Enter or a click does to the selected entry.
@@ -416,23 +914,60 @@ impl CollectionView {
         let Some(open) = &self.open else {
             return Vec::new();
         };
+        let this = cx.entity().downgrade();
         let theme = cx.theme();
-        let height = theme.font_size * 1.8;
+        let height = row_height(cx);
+        let last = open.tree.len().saturating_sub(1);
         range
             .filter_map(|index| open.tree.row(index).map(|row| (index, row)))
             .map(|(index, row)| {
                 let node = row.node;
                 let path = node.path.clone();
                 let selector = format!("tree-{}", node.path);
-                let name = div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(node.name.clone());
+                let renaming = self
+                    .renaming
+                    .as_ref()
+                    .filter(|renaming| renaming.path == node.path);
+                let name = match renaming {
+                    Some(renaming) => div()
+                        .flex_1()
+                        .min_w_0()
+                        .key_context(RENAME_CONTEXT)
+                        .debug_selector(|| "rename-input".into())
+                        .on_action(cx.listener(|this, _: &ConfirmRename, window, cx| {
+                            this.finish_rename(true, true, window, cx);
+                        }))
+                        .on_action(cx.listener(|this, _: &CancelRename, window, cx| {
+                            this.finish_rename(false, true, window, cx);
+                        }))
+                        .child(Input::new(&renaming.input).xsmall()),
+                    None => div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(node.name.clone()),
+                };
+                // Where a drop would put the dragged entry, against this row.
+                let hint = self.drop_hint.as_ref().and_then(|hint| match &hint.target {
+                    Some(target) if *target == node.path => Some(hint.place),
+                    None if index == last => Some(Place::After),
+                    _ => None,
+                });
+                let line = |top: bool| {
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .h(px(2.))
+                        .bg(theme.drag_border)
+                        .map(|this| if top { this.top_0() } else { this.bottom_0() })
+                };
+                let broken = matches!(node.kind, NodeKind::Broken { .. });
                 let item = div()
                     .id(("tree-row", index))
                     .debug_selector(move || selector)
+                    .relative()
                     .h(height)
                     .flex()
                     .items_center()
@@ -449,10 +984,34 @@ impl CollectionView {
                         this.bg(theme.sidebar_accent)
                             .text_color(theme.sidebar_accent_foreground)
                     })
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.click(&path, window, cx)),
-                    );
-                match &node.kind {
+                    .when(hint == Some(Place::Into), |this| {
+                        this.bg(theme.drag_border.opacity(0.18))
+                    })
+                    .when(hint == Some(Place::Before), |this| this.child(line(true)))
+                    .when(hint == Some(Place::After), |this| this.child(line(false)))
+                    .when(renaming.is_none(), |this| {
+                        let path = path.clone();
+                        this.on_click(cx.listener(move |this, event, window, cx| {
+                            this.click(&path, event, window, cx);
+                        }))
+                    })
+                    .on_mouse_down(MouseButton::Right, {
+                        let path = path.clone();
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(open) = &mut this.open {
+                                open.tree.select(&path);
+                                cx.notify();
+                            }
+                        })
+                    })
+                    .when(!broken && renaming.is_none(), |this| {
+                        let dragged = DraggedEntry {
+                            path: path.clone(),
+                            name: node.name.clone().into(),
+                        };
+                        this.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                    });
+                let item = match &node.kind {
                     NodeKind::Folder => {
                         let chevron = if row.expanded {
                             IconName::ChevronDown
@@ -489,8 +1048,14 @@ impl CollectionView {
                             )
                             .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
                     }
-                }
-                .into_any_element()
+                };
+                let dir = match node.kind {
+                    NodeKind::Folder => node.path.clone(),
+                    _ => node.parent().unwrap_or("").to_owned(),
+                };
+                let this = this.clone();
+                item.context_menu(move |menu, _, _| row_menu(menu, &this, &path, &dir, broken))
+                    .into_any_element()
             })
             .collect()
     }
@@ -503,15 +1068,15 @@ impl CollectionView {
                 .ghost()
                 .xsmall()
                 .icon(IconName::FolderOpen)
-                .accessibility_label("Open a collection")
-                .tooltip("Open a collection")
+                .accessibility_label("Collection menu")
+                .tooltip("New request or folder, open a collection")
                 .dropdown_menu(move |menu, _, _| {
                     let open = this.clone();
-                    let mut menu = menu.item(PopupMenuItem::new("Open folder…").on_click(
-                        move |_, _, cx| {
+                    let mut menu = new_entry_items(menu, &this, "").separator().item(
+                        PopupMenuItem::new("Open folder…").on_click(move |_, _, cx| {
                             let _ = open.update(cx, |this, cx| this.prompt_open(cx));
-                        },
-                    ));
+                        }),
+                    );
                     if !recent.is_empty() {
                         menu = menu.separator().label("Recent");
                     }
@@ -579,6 +1144,58 @@ impl CollectionView {
     }
 }
 
+/// The height of a row of the tree.
+fn row_height(cx: &App) -> Pixels {
+    cx.theme().font_size * 1.8
+}
+
+/// "New request…" and "New folder…", in the folder at `dir`.
+fn new_entry_items(menu: PopupMenu, view: &WeakEntity<CollectionView>, dir: &str) -> PopupMenu {
+    let item = |label: &'static str, kind: EntryKind| {
+        let view = view.clone();
+        let dir = dir.to_owned();
+        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            let _ = view.update(cx, |view, cx| {
+                view.prompt_new(kind, dir.clone(), window, cx)
+            });
+        })
+    };
+    menu.item(item("New request…", EntryKind::Request))
+        .item(item("New folder…", EntryKind::Folder))
+}
+
+/// The context menu of the row of `path`, in the folder `dir` (its own for
+/// a folder).
+fn row_menu(
+    menu: PopupMenu,
+    view: &WeakEntity<CollectionView>,
+    path: &str,
+    dir: &str,
+    broken: bool,
+) -> PopupMenu {
+    let delete = {
+        let view = view.clone();
+        let path = path.to_owned();
+        PopupMenuItem::new("Delete…").on_click(move |_, window, cx| {
+            let _ = view.update(cx, |view, cx| view.confirm_delete(&path, window, cx));
+        })
+    };
+    if broken {
+        return menu.item(delete);
+    }
+    let rename = {
+        let view = view.clone();
+        let path = path.to_owned();
+        PopupMenuItem::new("Rename").on_click(move |_, window, cx| {
+            let _ = view.update(cx, |view, cx| view.start_rename(&path, window, cx));
+        })
+    };
+    new_entry_items(menu, view, dir)
+        .separator()
+        .item(rename)
+        .item(delete)
+}
+
 /// The last name of `folder`'s path, for a short label.
 fn folder_name(folder: &str) -> String {
     Path::new(folder).file_name().map_or_else(
@@ -596,6 +1213,9 @@ impl Focusable for CollectionView {
 impl Render for CollectionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.bench_scroll_step(window);
+        if !cx.has_active_drag() {
+            self.drop_hint = None;
+        }
         let base = div()
             .id("collection")
             .key_context(KEY_CONTEXT)
@@ -613,6 +1233,16 @@ impl Render for CollectionView {
                 this.move_selection(Move::Right, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenSelected, _, cx| this.activate(true, cx)))
+            .on_action(cx.listener(|this, _: &RenameSelected, window, cx| {
+                if let Some(path) = this.selected_path() {
+                    this.start_rename(&path, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &DeleteSelected, window, cx| {
+                if let Some(path) = this.selected_path() {
+                    this.confirm_delete(&path, window, cx);
+                }
+            }))
             .flex()
             .flex_col()
             .flex_1()
@@ -653,14 +1283,28 @@ impl Render for CollectionView {
                 .child(self.render_menu(cx)),
         )
         .child(
-            uniform_list(
-                "tree-rows",
-                rows,
-                cx.processor(|this, range, _, cx| this.render_rows(range, cx)),
-            )
-            .track_scroll(&self.scroll)
-            .flex_1()
-            .min_h_0(),
+            div()
+                .id("tree-drop")
+                .debug_selector(|| "tree-drop".into())
+                .flex_1()
+                .min_h_0()
+                .on_drag_move(
+                    cx.listener(|this, event: &DragMoveEvent<DraggedEntry>, _, cx| {
+                        this.drag_move(event, cx);
+                    }),
+                )
+                .on_drop(cx.listener(|this, entry: &DraggedEntry, _, cx| {
+                    this.drop_entry(entry, cx);
+                }))
+                .child(
+                    uniform_list(
+                        "tree-rows",
+                        rows,
+                        cx.processor(|this, range, _, cx| this.render_rows(range, cx)),
+                    )
+                    .track_scroll(&self.scroll)
+                    .size_full(),
+                ),
         )
     }
 }
