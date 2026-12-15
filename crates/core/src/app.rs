@@ -18,6 +18,9 @@ pub const SIDEBAR_WIDTHS: RangeInclusive<f32> = 160.0..=480.0;
 /// The smallest and largest share of a tab's height its request editor takes.
 pub const EDITOR_RATIOS: RangeInclusive<f32> = 0.15..=0.85;
 
+/// How many collections [`State::recent_collections`] keeps.
+pub const RECENT_COLLECTIONS: usize = 8;
+
 /// Which theme the app uses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -73,6 +76,9 @@ impl Settings {
 pub struct State {
     /// The folder of the collection to reopen at start.
     pub last_collection: Option<String>,
+    /// Collection folders opened before, the latest first, at most
+    /// [`RECENT_COLLECTIONS`].
+    pub recent_collections: Vec<String>,
     /// In logical pixels.
     pub sidebar_width: f32,
     /// The share of a tab's height its request editor takes.
@@ -86,6 +92,7 @@ impl Default for State {
     fn default() -> Self {
         State {
             last_collection: None,
+            recent_collections: Vec::new(),
             sidebar_width: 240.0,
             editor_ratio: 0.4,
             active_tab: 0,
@@ -108,16 +115,30 @@ impl State {
         self.sidebar_width = fix(self.sidebar_width, SIDEBAR_WIDTHS, default.sidebar_width);
         self.editor_ratio = fix(self.editor_ratio, EDITOR_RATIOS, default.editor_ratio);
         self.active_tab = self.active_tab.min(self.tabs.len().saturating_sub(1));
+        self.recent_collections.truncate(RECENT_COLLECTIONS);
         self
+    }
+
+    /// The collection in `folder` was opened: it is the one to reopen, and
+    /// the first of the recent ones.
+    pub fn opened(&mut self, folder: &str) {
+        self.recent_collections.retain(|recent| recent != folder);
+        self.recent_collections.insert(0, folder.to_owned());
+        self.recent_collections.truncate(RECENT_COLLECTIONS);
+        self.last_collection = Some(folder.to_owned());
     }
 }
 
-/// An open tab that is not a request of the collection.
+/// An open tab: its method and URL, and the request of the collection it
+/// shows, if any.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Draft {
     pub method: String,
     pub url: String,
+    /// The path of its request in [`State::last_collection`]; `None` for a
+    /// request that is not in the collection.
+    pub request: Option<String>,
 }
 
 impl Draft {
@@ -129,6 +150,7 @@ impl Draft {
         Draft {
             method: method.to_owned(),
             url: without_secrets(url),
+            request: None,
         }
     }
 }
@@ -259,6 +281,26 @@ mod tests {
         assert_eq!(state.editor_ratio, State::default().editor_ratio);
         assert_eq!(state.active_tab, 1);
         assert_eq!(State::default().sane(), State::default());
+    }
+
+    #[test]
+    fn opened_collections_are_recent() {
+        let mut state = State::default();
+        for folder in ["a", "b", "a"] {
+            state.opened(folder);
+        }
+        assert_eq!(state.recent_collections, ["a", "b"]);
+        assert_eq!(state.last_collection.as_deref(), Some("a"));
+        for n in 0..20 {
+            state.opened(&n.to_string());
+        }
+        assert_eq!(state.recent_collections.len(), RECENT_COLLECTIONS);
+        assert_eq!(state.recent_collections[0], "19");
+        let long = State {
+            recent_collections: vec![String::new(); 30],
+            ..State::default()
+        };
+        assert_eq!(long.sane().recent_collections.len(), RECENT_COLLECTIONS);
     }
 
     #[test]

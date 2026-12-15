@@ -102,6 +102,10 @@ fn state_text(state: &State) -> String {
     if let Some(folder) = &state.last_collection {
         let _ = writeln!(out, "last_collection = {}", basic(folder));
     }
+    if !state.recent_collections.is_empty() {
+        let recent: Vec<String> = state.recent_collections.iter().map(|f| basic(f)).collect();
+        let _ = writeln!(out, "recent_collections = [{}]", recent.join(", "));
+    }
     // `{:?}` always has a decimal point, which makes it a TOML float.
     let _ = writeln!(out, "sidebar_width = {:?}", state.sidebar_width);
     let _ = writeln!(out, "editor_ratio = {:?}", state.editor_ratio);
@@ -113,6 +117,9 @@ fn state_text(state: &State) -> String {
             basic(&tab.method),
             basic(&tab.url)
         );
+        if let Some(request) = &tab.request {
+            let _ = writeln!(out, "request = {}", basic(request));
+        }
     }
     out
 }
@@ -196,12 +203,17 @@ mod tests {
 
         let state = State {
             last_collection: Some(r#"C:\apis\"one""#.into()),
+            recent_collections: vec![r#"C:\apis\"one""#.into(), "/srv/two".into()],
             sidebar_width: 300.0,
             editor_ratio: 0.333,
             active_tab: 1,
             tabs: vec![
                 Draft::new("GET", "{{base}}/users?q=ñ"),
                 Draft::new("POST", "line\nbreak"),
+                Draft {
+                    request: Some("users/get-user.toml".into()),
+                    ..Draft::new("GET", "{{base}}/users/1")
+                },
             ],
         };
         files.save_state(&state).unwrap();
