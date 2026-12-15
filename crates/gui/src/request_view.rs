@@ -191,9 +191,33 @@ impl RequestView {
             .unwrap_or(METHODS[0])
     }
 
+    /// The URL as typed.
+    pub(crate) fn url(&self, cx: &App) -> SharedString {
+        self.url.read(cx).value()
+    }
+
     /// What the bar says, as the app keeps it for the next run.
     pub(crate) fn draft(&self, cx: &App) -> Draft {
-        Draft::new(self.method(cx), &self.url.read(cx).value())
+        Draft::new(self.method(cx), &self.url(cx))
+    }
+
+    /// Puts `method` and `url` in the bar; a method it does not offer is
+    /// GET.
+    pub(crate) fn set_request(
+        &mut self,
+        method: &str,
+        url: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let row = METHODS.iter().position(|known| *known == method);
+        let selected = IndexPath::default().row(row.unwrap_or(0));
+        self.method.update(cx, |select, cx| {
+            select.set_selected_index(Some(selected), window, cx);
+        });
+        self.url
+            .update(cx, |input, cx| input.set_value(url.to_owned(), window, cx));
+        cx.notify();
     }
 
     /// Puts the focus on the URL. A restored one has the cursor at its

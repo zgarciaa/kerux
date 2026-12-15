@@ -23,6 +23,18 @@
 //! - `close`: closes the response, dropping its body and index.
 //! - `theme <system|light|dark>`, `new-tab`, `tab <index>` and `panel
 //!   <collection|history>`: what `cargo xtask screenshot` captures.
+//! - `open <folder>`: opens the collection in the folder; acked after the
+//!   frame that shows its tree, with `requests=<n>` (0 when it did not
+//!   open).
+//! - `reopened`: waits for the collection the app reopened at start;
+//!   `requests=<n> ms=<n>`, the time from process creation to the present of
+//!   the frame that showed it. Without `ms` when there was none to reopen
+//!   or it did not open.
+//! - `request <path>`: shows the request at `path` of the open collection in
+//!   a tab, as a click in the tree does.
+//! - `scroll-tree`: expands every folder and scrolls the tree to its last
+//!   row in `BENCH_SCROLL_STEPS` jumps, one per frame; acked after the frame
+//!   that shows the last row (`rows=<n>`).
 //! - `scale <percent> <window>`: draws the window as on a monitor with that
 //!   scale (Windows only; `window` is its handle).
 //! - `quit`.
@@ -123,6 +135,45 @@ thread_local! {
             pending_acks: RefCell::new(Vec::new()),
         }
     };
+    /// The collection reopened at start, for `reopened`.
+    static REOPENED: RefCell<Reopened> = const { RefCell::new(Reopened::Unknown) };
+    /// A `reopened` op waits for its answer.
+    static REOPENED_WAITING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Where the collection reopened at start is.
+enum Reopened {
+    /// Not known yet whether there is one.
+    Unknown,
+    /// Loaded, with its request count (`None`: it did not open); the next
+    /// frame shows it.
+    Loaded(Option<usize>),
+    /// Shown: the fields of the `reopened` ack.
+    Shown(String),
+}
+
+/// Called at start: whether the app reopens a collection.
+pub(crate) fn reopening(reopens: bool) {
+    if enabled() && !reopens {
+        REOPENED.set(Reopened::Shown("requests=0".into()));
+    }
+}
+
+/// Called when the collection reopened at start has loaded, with its request
+/// count, or `None` when it did not open.
+pub(crate) fn reopened_loaded(requests: Option<usize>) {
+    if enabled() {
+        REOPENED.set(Reopened::Loaded(requests));
+    }
+}
+
+/// Answers a `reopened` op that waits, once the frame that shows the
+/// collection was presented.
+fn reopened_shown(fields: String) {
+    if REOPENED_WAITING.take() {
+        eprintln!("bench op=reopened {fields}");
+    }
+    REOPENED.set(Reopened::Shown(fields));
 }
 
 /// Called at the start of the shell's `render`: a frame begins.
@@ -151,6 +202,24 @@ pub fn frame_end(url: FocusHandle, state: &'static str) -> impl IntoElement {
 
 fn frame_painted(url: &FocusHandle, state: &'static str, window: &Window, cx: &mut App) {
     let acks = CLOCK.with(|c| c.pending_acks.take());
+    let reopened = REOPENED.with_borrow_mut(|reopened| match reopened {
+        Reopened::Loaded(requests) => {
+            let requests = *requests;
+            *reopened = Reopened::Unknown;
+            Some(requests)
+        }
+        _ => None,
+    });
+    if let Some(requests) = reopened {
+        // After the present of this frame, like `first_frame_ms`.
+        cx.defer(move |_| {
+            let age = since_process_start().unwrap_or_else(|| main_start().elapsed());
+            reopened_shown(match requests {
+                Some(requests) => format!("requests={requests} ms={}", age.as_millis()),
+                None => "requests=0".into(),
+            });
+        });
+    }
     if !acks.is_empty() {
         // After the present of this frame, like `first_frame_ms`.
         cx.defer(move |_| {
@@ -325,6 +394,37 @@ fn run_op(op: Op<'_>, target: &Target, cx: &mut App) {
             target.change_shell("tab", cx, |shell, window, cx| {
                 shell.activate_tab(index, window, cx);
             });
+        }
+        "open" => {
+            let folder = op.args.to_owned();
+            // The view acks once the tree is drawn.
+            let updated = target.window.update(cx, |_, _, cx| {
+                let view = target.shell.read(cx).collection_view().clone();
+                view.update(cx, |view, cx| view.bench_open(&folder, cx));
+            });
+            if updated.is_err() {
+                eprintln!("bench op=open state=no-window");
+            }
+        }
+        "reopened" => {
+            let shown = REOPENED.with_borrow(|reopened| match reopened {
+                Reopened::Shown(fields) => Some(fields.clone()),
+                _ => None,
+            });
+            match shown {
+                Some(fields) => eprintln!("bench op=reopened {fields}"),
+                None => REOPENED_WAITING.set(true),
+            }
+        }
+        "request" => {
+            let path = op.args.to_owned();
+            target.change_shell("request", cx, |shell, window, cx| {
+                shell.open_request(&path, true, window, cx);
+            });
+        }
+        "scroll-tree" => {
+            let view = target.shell.read(cx).collection_view().clone();
+            view.update(cx, |view, cx| view.bench_scroll_tree(cx));
         }
         "panel" => {
             let panel = match op.args {

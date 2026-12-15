@@ -43,6 +43,13 @@ impl Global for StoreGlobal {}
 
 impl EventEmitter<SaveFailed> for Store {}
 
+impl Loaded {
+    /// The collection to reopen.
+    pub(crate) fn last_collection(&self) -> Option<&str> {
+        self.state.last_collection.as_deref()
+    }
+}
+
 impl Store {
     /// Reads the files. It waits for the disk, so it runs before there is a
     /// window: the first frame needs the theme. Settings that cannot be read

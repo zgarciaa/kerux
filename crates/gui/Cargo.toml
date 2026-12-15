@@ -15,7 +15,7 @@ path = "src/main.rs"
 gpui-kit.workspace = true
 kerux-core.workspace = true
 kerux-http.workspace = true
-kerux-storage.workspace = true
+kerux-storage = { workspace = true, features = ["watch"] }
 
 # Bench mode only (`KERUX_BENCH=1`): the process start time and the `scale`
 # op.

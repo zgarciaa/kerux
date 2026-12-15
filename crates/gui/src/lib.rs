@@ -1,16 +1,19 @@
 //! `kerux-gui`: the desktop app.
 //!
-//! One window, the [`Shell`]: a sidebar and the open requests as tabs, each a
-//! [`RequestView`] with the request over its response (Phase 2, milestone 3).
+//! One window, the [`Shell`]: a sidebar with the collection tree (Phase 2,
+//! milestone 4) and the open requests as tabs, each a [`RequestView`] with
+//! the request over its response (milestone 3).
 //! Commands are actions declared with `actions!`, so the keymap, the menus
 //! and the command palette name the same ones; requests go to the engine
 //! thread behind `kerux_core::HttpClient`.
 
 pub mod bench;
+mod collection_view;
 mod keymap;
 mod request_view;
 mod response_viewer;
 mod shell;
+mod signal;
 mod split;
 mod store;
 mod theme;
@@ -20,12 +23,13 @@ pub use shell::Shell;
 
 use std::sync::Arc;
 
+use collection_view::Preload;
 use gpui_kit::component::TitleBar;
 use gpui_kit::{
     App, AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions,
     actions, px, size,
 };
-use kerux_storage::{AppFiles, config_dir};
+use kerux_storage::{AppFiles, FolderStorage, config_dir};
 use store::Store;
 
 actions!(
@@ -48,7 +52,19 @@ actions!(
         /// Make the text one pixel larger.
         LargerText,
         /// Make the text one pixel smaller.
-        SmallerText
+        SmallerText,
+        /// Choose a collection folder and open it.
+        OpenCollection,
+        /// Select the row above in the collection tree.
+        SelectPrevious,
+        /// Select the row below in the collection tree.
+        SelectNext,
+        /// Collapse the selected folder, or select the folder it is in.
+        SelectParent,
+        /// Expand the selected folder, or select its first entry.
+        SelectChild,
+        /// Open the selected request, or expand or collapse the selected folder.
+        OpenSelected
     ]
 );
 
@@ -70,6 +86,11 @@ pub fn run() {
         config_dir()
     };
     let loaded = Store::load(dir.map(|dir| AppFiles::new(&dir)));
+    let storage: Arc<dyn kerux_core::Storage> = Arc::new(FolderStorage);
+    // Read while GPUI starts, which takes far longer.
+    let preload = loaded
+        .last_collection()
+        .map(|folder| Preload::start(storage.clone(), folder.to_owned()));
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
@@ -102,7 +123,7 @@ pub fn run() {
                 ..TitleBar::window_options()
             };
             let (window, shell) = gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| Shell::new(client, loaded, window, cx))
+                cx.new(|cx| Shell::new(client, storage, loaded, preload, window, cx))
             })
             .expect("failed to open the main window");
             cx.activate(true);
