@@ -16,9 +16,10 @@ benchmark, interprets it and reports it.
 side since Phase 1 milestone 2 (`docs/phase-1/m02-measurement.md`) and
 `kerux run` since milestone 14 (`docs/phase-1/m14-cli-run.md`). `load-collection`
 measures since Phase 1 milestone 5 (`docs/phase-1/m05-storage-read.md`). `collection`, `typing` and `history`
-run since Phase 2 milestone 2 (`docs/phase-2/m02-measurement.md`), but the
-app does not answer their ops yet: their lines are `skipped` until
-milestones 4, 7 and 12. Never improvise a measurement the xtask does not
+run since Phase 2 milestone 2 (`docs/phase-2/m02-measurement.md`).
+`collection` and `startup`'s reopened collection measure since milestone 4
+(`docs/phase-2/m04-tree.md`); `typing` and `history` stay `skipped` until
+milestones 7 and 12. Never improvise a measurement the xtask does not
 make.
 
 ## Run
