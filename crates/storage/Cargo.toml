@@ -21,16 +21,22 @@ notify = { workspace = true, optional = true }
 # `Watcher`: changes made to a collection folder outside the app. The GUI's
 # only: the `kerux` binary goes without notify.
 watch = ["dep:notify"]
+# `OsTrash`: deleted requests and folders go to the OS trash (Q21). The
+# GUI's only: the CLI deletes for good.
+os-trash = ["dep:windows-sys", "dep:objc2-foundation", "dep:libc"]
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store.workspace = true
+windows-sys = { workspace = true, optional = true, features = ["Win32_Foundation", "Win32_UI_Shell"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store.workspace = true
+objc2-foundation = { workspace = true, optional = true }
 
 # The Secret Service is the keychain of the other Unix desktops.
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 zbus-secret-service-keyring-store.workspace = true
+libc = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The generated collection of `perf-bench --scenario load-collection`.

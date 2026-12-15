@@ -123,9 +123,15 @@ hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 http-body-util = "0.1"
 
 # OS calls of perf-bench: process memory (xtask) and process start time
-# (kerux-gui's bench mode). Already in the tree through GPUI.
+# (kerux-gui's bench mode), and kerux-storage's `OsTrash` (Windows: the
+# Recycle Bin through SHFileOperationW; other Unix: local time for the
+# freedesktop trash). Already in the tree through GPUI.
 windows-sys = "0.61"
 libc = "0.2"
+# kerux-storage's `OsTrash` on macOS: NSFileManager's trashItemAtURL.
+# Already in the tree through GPUI and the keychain store, same version: no
+# new package (approved 2026-12-15, instead of the unmaintained `trash`).
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL"] }
 
 # GUI. GPUI Kit re-exports GPUI (the `gpui-pre` snapshot of Zed's GPUI, which
 # it pins with `=`), gpui-component and its icons. Exact version: a bump is
