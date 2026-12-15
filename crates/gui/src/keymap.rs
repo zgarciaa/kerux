@@ -5,8 +5,9 @@
 use gpui_kit::{App, KeyBinding};
 
 use crate::{
-    CloseTab, OpenSelected, SelectChild, SelectNext, SelectParent, SelectPrevious, Send,
-    collection_view, request_view, shell,
+    CancelRename, CloseTab, ConfirmRename, DeleteSelected, NewRequest, OpenSelected,
+    RenameSelected, SelectChild, SelectNext, SelectParent, SelectPrevious, Send, collection_view,
+    request_view, shell,
 };
 
 /// GPUI's static `KeyBinding::new` does not resolve the `secondary-` alias,
@@ -23,6 +24,14 @@ macro_rules! secondary {
 
 pub(crate) const SEND: &str = secondary!("enter");
 pub(crate) const CLOSE_TAB: &str = secondary!("w");
+pub(crate) const NEW_REQUEST: &str = secondary!("n");
+/// Delete in the tree: the Delete key, and Cmd+Backspace on macOS, whose
+/// laptops have no Delete key.
+pub(crate) const DELETE: &str = if cfg!(target_os = "macos") {
+    "cmd-backspace"
+} else {
+    "delete"
+};
 
 pub(crate) fn bind(cx: &mut App) {
     cx.bind_keys([
@@ -34,5 +43,20 @@ pub(crate) fn bind(cx: &mut App) {
         KeyBinding::new("left", SelectParent, Some(collection_view::KEY_CONTEXT)),
         KeyBinding::new("right", SelectChild, Some(collection_view::KEY_CONTEXT)),
         KeyBinding::new("enter", OpenSelected, Some(collection_view::KEY_CONTEXT)),
+        KeyBinding::new(NEW_REQUEST, NewRequest, Some(shell::KEY_CONTEXT)),
+        KeyBinding::new("f2", RenameSelected, Some(collection_view::KEY_CONTEXT)),
+        KeyBinding::new(DELETE, DeleteSelected, Some(collection_view::KEY_CONTEXT)),
+        // The name being edited in a row: the input's own Enter and Esc
+        // pass the keys on to these.
+        KeyBinding::new(
+            "enter",
+            ConfirmRename,
+            Some(collection_view::RENAME_CONTEXT),
+        ),
+        KeyBinding::new(
+            "escape",
+            CancelRename,
+            Some(collection_view::RENAME_CONTEXT),
+        ),
     ]);
 }
