@@ -34,7 +34,7 @@ keybindings (the table is fixed in v0.1); search inside a response.
 | 2 | [Measurement first](m02-measurement.md) | M | gui | Done 2026-12-08 |
 | 3 | [App shell and themes](m03-app-shell.md) | M | gui | Done 2026-12-08 |
 | 4 | [Collection tree](m04-tree.md) | M | gui, core | Proposed |
-| 5 | [Editing the tree](m05-tree-edit.md) | M | gui | Proposed |
+| 5 | [Editing the tree](m05-tree-edit.md) | M | gui | Done 2026-12-15 |
 | 6 | [Request editor: URL, params, headers](m06-request-editor.md) | M | gui, core | Proposed |
 | 7 | [Body editor](m07-body-editor.md) | M | gui | Proposed |
 | 8 | [Auth tab](m08-auth-tab.md) | S | gui | Proposed |
@@ -63,6 +63,7 @@ Ctrl on Windows and Linux, Cmd on macOS.
 | New request | Mod+N | 5 |
 | Close tab | Mod+W | 3 |
 | Rename in the tree | F2 | 5 |
+| Delete in the tree (asks first) | Delete; Cmd+Backspace on macOS | 5 |
 | Focus URL | Mod+L | 6 |
 | Switch environment | Mod+E | 9 |
 | Command palette | Mod+Shift+P | 14 |

@@ -131,7 +131,13 @@ user's; `state.toml`, Kerux's, without what may be a secret in a URL, Q34), save
 through the GUI's `Store`; `cargo xtask screenshot`; startup on Windows is
 about 15 ms slower and still over budget; WSLg runs (Wayland and X11), its
 memory over budget as before (lavapipe), two title bars on its X11.
-Next: Phase 2 milestone 4.
+Milestone 4 (collection tree): code on branch `phase2-m04-tree`, results
+not recorded yet. Milestone 5 (editing the tree) done 2026-12-15 on top of
+it: new request / folder (prompt; Mod+N, menus), rename in the row (F2,
+double click), drag and drop (`Tree::destination`), delete to the OS trash
+(`kerux_storage::OsTrash`, own code, `os-trash` feature; Q21 amended),
+tabs follow (`Linked::moved`), a conflict shows a notice and reloads.
+Next: record milestone 4's results, then Phase 2 milestone 6.
 
 ## Hard rules
 
