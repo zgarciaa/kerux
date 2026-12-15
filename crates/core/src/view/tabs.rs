@@ -184,6 +184,40 @@ impl Linked {
         self.flag.as_ref()
     }
 
+    /// Whether the tab shows the request at `path`, or one inside the
+    /// folder at `path` (`users` or `users/`).
+    pub fn is_in(&self, path: &str) -> bool {
+        let path = path.trim_end_matches('/');
+        self.path
+            .strip_prefix(path)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    }
+
+    /// A command renamed or moved the entry at `from` to `to`, paths of the
+    /// collection `before` and `after` it: the tab's request, or a folder
+    /// it is in. The tab follows it. A tab that had read its file as it was
+    /// `before` takes the file as the command wrote it, without a flag:
+    /// the change is the command's (a new `name`), not someone else's.
+    /// Returns whether the tab moved.
+    pub fn moved(&mut self, from: &str, to: &str, before: &Collection, after: &Collection) -> bool {
+        if !self.is_in(from) {
+            return false;
+        }
+        let (from, to) = (from.trim_end_matches('/'), to.trim_end_matches('/'));
+        let path = format!("{to}{}", &self.path[from.len()..]);
+        let old = std::mem::replace(&mut self.path, path);
+        if let (Found::Request(was), Found::Request(now)) =
+            (find(before, &old), find(after, &self.path))
+            && self.revision == Some(was.revision)
+        {
+            self.name = now.request.name.clone();
+            self.revision = Some(now.revision);
+            self.saved = editor_text(&now.request);
+            self.flag = None;
+        }
+        true
+    }
+
     /// The collection was loaded again. A tab without edits follows its file;
     /// one with edits keeps them and is flagged, and keeps the revision it
     /// read, so that the flag goes only if the file comes back to it.
@@ -451,6 +485,58 @@ mod tests {
         assert_eq!(tab.flag(), None);
         assert!(tab.is_edited("GET", "https://host/b"));
         assert!(!tab.is_edited("GET", "https://ana:pw@host/a"));
+    }
+
+    #[test]
+    fn a_tab_follows_its_request_when_a_command_renames_or_moves_it() {
+        let before = one("GET", "/a", b"1");
+        let mut tab = linked(&before);
+        assert!(tab.is_in("users/get.toml") && tab.is_in("users/") && tab.is_in("users"));
+        assert!(!tab.is_in("use") && !tab.is_in("users/get"));
+
+        // The rename wrote the new name in the file.
+        let mut renamed = collection(vec![folder(
+            "users",
+            None,
+            vec![entry("fetch.toml", request("Fetch", "GET", "/a"), b"2")],
+        )]);
+        assert!(!tab.moved("other.toml", "x.toml", &before, &renamed));
+        assert!(tab.moved("users/get.toml", "users/fetch.toml", &before, &renamed));
+        assert_eq!(
+            (tab.path.as_str(), tab.name.as_str()),
+            ("users/fetch.toml", "Fetch")
+        );
+        // The reload after it finds the file as the tab read it.
+        assert_eq!(tab.reload(&renamed, "GET", "/a/edited"), None);
+        assert_eq!(tab.flag(), None);
+        assert!(tab.is_edited("GET", "/a/edited"));
+
+        // A folder it is in moves.
+        let moved = collection(vec![folder(
+            "team",
+            None,
+            vec![folder(
+                "users",
+                None,
+                vec![entry("fetch.toml", request("Fetch", "GET", "/a"), b"2")],
+            )],
+        )]);
+        assert!(tab.moved("users/", "team/users/", &renamed, &moved));
+        assert_eq!(tab.path, "team/users/fetch.toml");
+        assert_eq!(tab.reload(&moved, "GET", "/a/edited"), None);
+        assert_eq!(tab.flag(), None);
+
+        // A tab that had not read the file as it was before keeps waiting
+        // for the reload.
+        renamed = collection(vec![entry(
+            "fetch.toml",
+            request("Fetch", "PUT", "/b"),
+            b"3",
+        )]);
+        let mut stale = linked(&one("GET", "/a", b"0"));
+        assert!(stale.moved("users/get.toml", "fetch.toml", &before, &renamed));
+        assert_eq!(stale.reload(&renamed, "GET", "/a/x"), None);
+        assert_eq!(stale.flag(), Some(&DiskFlag::Changed));
     }
 
     #[test]

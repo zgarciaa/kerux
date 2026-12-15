@@ -72,6 +72,44 @@ pub enum Move {
     Right,
 }
 
+/// Where, over a row, a dragged entry is dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// Above the entry, in its folder.
+    Before,
+    /// Into the folder, last.
+    Into,
+    /// Below the entry, in its folder; below an expanded folder, its first
+    /// entry.
+    After,
+}
+
+impl Place {
+    /// The place for a pointer at `fraction` of a row's height (0 at its
+    /// top): a request's row in halves, a folder's middle half is
+    /// [`Place::Into`].
+    pub fn at(is_folder: bool, fraction: f32) -> Place {
+        match (is_folder, fraction) {
+            (false, f) if f < 0.5 => Place::Before,
+            (false, _) => Place::After,
+            (true, f) if f < 0.25 => Place::Before,
+            (true, f) if f >= 0.75 => Place::After,
+            (true, _) => Place::Into,
+        }
+    }
+}
+
+/// Where a dropped entry goes, as [`Commands::move_to`] takes it: the folder
+/// (`""` for the top level) and the place in its display order (`None`:
+/// last, without writing an `order` that does not list it).
+///
+/// [`Commands::move_to`]: crate::commands::Commands::move_to
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Destination {
+    pub dir: String,
+    pub index: Option<usize>,
+}
+
 /// The tree of one collection.
 #[derive(Clone, Debug, Default)]
 pub struct Tree {
@@ -261,6 +299,95 @@ impl Tree {
         self.select(&path)
     }
 
+    /// The folder a new request or folder goes in: the selected folder, the
+    /// one the selected entry is in, or the top level (`""`).
+    pub fn new_entry_dir(&self) -> &str {
+        match self.selected() {
+            Some(node) if node.is_folder() => &node.path,
+            Some(node) => node.parent().unwrap_or(""),
+            None => "",
+        }
+    }
+
+    /// Where the entry `dragged` goes when it is dropped at `place` over the
+    /// entry `target`, or below the last row (`target` `None`: last at the
+    /// top level). `None` when it cannot go there (a folder into itself, a
+    /// broken entry) or would stay where it is.
+    pub fn destination(
+        &self,
+        dragged: &str,
+        target: Option<&str>,
+        place: Place,
+    ) -> Option<Destination> {
+        let node = self.node(dragged)?;
+        if matches!(node.kind, NodeKind::Broken { .. }) {
+            return None;
+        }
+        let (dir, index) = match target {
+            None => (String::new(), None),
+            Some(target) => {
+                let over = self.node(target)?;
+                match place {
+                    Place::Into if over.is_folder() => (target.to_owned(), None),
+                    Place::After if over.is_folder() && self.is_expanded(target) => {
+                        (target.to_owned(), Some(0))
+                    }
+                    Place::Before => (parent_of(target).to_owned(), Some(self.position(target))),
+                    Place::Into | Place::After => (
+                        parent_of(target).to_owned(),
+                        Some(self.position(target) + 1),
+                    ),
+                }
+            }
+        };
+        if node.is_folder() && (dir == dragged || is_inside(&dir, dragged)) {
+            return None;
+        }
+        if dir != parent_of(dragged) {
+            return Some(Destination { dir, index });
+        }
+        // Within its folder: the place it ends at once it left its own.
+        let from = self.position(dragged);
+        let to = match index {
+            // Dropped into the folder it is in.
+            None if target.is_some() => return None,
+            None => self.children(&dir).len() - 1,
+            Some(index) if index > from => index - 1,
+            Some(index) => index,
+        };
+        (to != from).then_some(Destination {
+            dir,
+            index: Some(to),
+        })
+    }
+
+    /// Indices in `nodes` of the entries of the folder at `dir` (`""`: the
+    /// top level), in display order.
+    fn children(&self, dir: &str) -> Vec<usize> {
+        let (mut index, end) = if dir.is_empty() {
+            (0, self.nodes.len())
+        } else {
+            match self.nodes.iter().position(|node| node.path == dir) {
+                Some(at) => (at + 1, self.nodes[at].end),
+                None => return Vec::new(),
+            }
+        };
+        let mut children = Vec::new();
+        while index < end {
+            children.push(index);
+            index = self.nodes[index].end;
+        }
+        children
+    }
+
+    /// The place of the entry at `path` in its folder's display order.
+    fn position(&self, path: &str) -> usize {
+        self.children(parent_of(path))
+            .into_iter()
+            .position(|index| self.nodes[index].path == path)
+            .unwrap_or(0)
+    }
+
     fn flatten(&mut self) {
         self.rows.clear();
         let mut index = 0;
@@ -273,6 +400,11 @@ impl Tree {
             };
         }
     }
+}
+
+/// The folder the entry at `path` is in; `""` at the top level.
+fn parent_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
 /// Whether `path` is an entry inside the folder `folder`, at any depth.
@@ -574,6 +706,130 @@ pub(crate) mod tests {
         tree.select("z.toml");
         tree.reload(&sample());
         assert_eq!(tree.selected_row(), Some(5));
+    }
+
+    #[test]
+    fn a_pointer_over_a_row_picks_a_place() {
+        assert_eq!(Place::at(false, 0.0), Place::Before);
+        assert_eq!(Place::at(false, 0.49), Place::Before);
+        assert_eq!(Place::at(false, 0.5), Place::After);
+        assert_eq!(Place::at(true, 0.2), Place::Before);
+        assert_eq!(Place::at(true, 0.25), Place::Into);
+        assert_eq!(Place::at(true, 0.74), Place::Into);
+        assert_eq!(Place::at(true, 0.75), Place::After);
+    }
+
+    fn to(dir: &str, index: Option<usize>) -> Option<Destination> {
+        Some(Destination {
+            dir: dir.into(),
+            index,
+        })
+    }
+
+    #[test]
+    fn drops_within_a_folder_reorder_it() {
+        let tree = Tree::new(&sample());
+        // The top level: `a.toml`, `users`, `z.toml`.
+        assert_eq!(
+            tree.destination("z.toml", Some("a.toml"), Place::Before),
+            to("", Some(0))
+        );
+        assert_eq!(
+            tree.destination("a.toml", Some("z.toml"), Place::After),
+            to("", Some(2))
+        );
+        assert_eq!(
+            tree.destination("a.toml", Some("users"), Place::After),
+            to("", Some(1))
+        );
+        // Below the last row: last.
+        assert_eq!(
+            tree.destination("a.toml", None, Place::After),
+            to("", Some(2))
+        );
+        // Where it already is.
+        assert_eq!(
+            tree.destination("a.toml", Some("users"), Place::Before),
+            None
+        );
+        assert_eq!(
+            tree.destination("a.toml", Some("a.toml"), Place::After),
+            None
+        );
+        assert_eq!(tree.destination("z.toml", None, Place::After), None);
+    }
+
+    #[test]
+    fn drops_across_folders_move() {
+        let mut tree = Tree::new(&sample());
+        assert_eq!(
+            tree.destination("a.toml", Some("users"), Place::Into),
+            to("users", None)
+        );
+        // Below a collapsed folder: after it; below an expanded one: first
+        // in it.
+        assert_eq!(
+            tree.destination("users/admin", Some("users"), Place::After),
+            to("", Some(2))
+        );
+        tree.set_expanded("users", true);
+        assert_eq!(
+            tree.destination("z.toml", Some("users"), Place::After),
+            to("users", Some(0))
+        );
+        assert_eq!(
+            tree.destination("users/log-in.toml", Some("z.toml"), Place::Before),
+            to("", Some(2))
+        );
+        assert_eq!(
+            tree.destination("users/log-in.toml", None, Place::After),
+            to("", None)
+        );
+        assert_eq!(
+            tree.destination("a.toml", Some("users/admin/purge.toml"), Place::Before),
+            to("users/admin", Some(0))
+        );
+        // A request's row is never `Into`: after it.
+        assert_eq!(
+            tree.destination("a.toml", Some("users/log-in.toml"), Place::Into),
+            to("users", Some(1))
+        );
+    }
+
+    #[test]
+    fn some_drops_go_nowhere() {
+        let tree = Tree::new(&sample());
+        // A folder into itself or one of its folders.
+        assert_eq!(tree.destination("users", Some("users"), Place::Into), None);
+        assert_eq!(
+            tree.destination("users", Some("users/admin"), Place::Into),
+            None
+        );
+        assert_eq!(
+            tree.destination("users", Some("users/log-in.toml"), Place::Before),
+            None
+        );
+        // Into the folder it is in.
+        assert_eq!(
+            tree.destination("users/log-in.toml", Some("users"), Place::Into),
+            None
+        );
+        // A broken entry, or none.
+        assert_eq!(tree.destination("users/bad.toml", None, Place::After), None);
+        assert_eq!(tree.destination("nope.toml", None, Place::After), None);
+        assert_eq!(tree.destination("a.toml", Some("nope"), Place::Into), None);
+    }
+
+    #[test]
+    fn new_entries_go_in_the_selected_folder() {
+        let mut tree = Tree::new(&sample());
+        assert_eq!(tree.new_entry_dir(), "");
+        tree.select("users/admin");
+        assert_eq!(tree.new_entry_dir(), "users/admin");
+        tree.select("users/log-in.toml");
+        assert_eq!(tree.new_entry_dir(), "users");
+        tree.select("z.toml");
+        assert_eq!(tree.new_entry_dir(), "");
     }
 
     #[test]
