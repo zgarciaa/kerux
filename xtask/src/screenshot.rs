@@ -32,7 +32,7 @@ const SETTLE: Duration = Duration::from_millis(500);
 const THEMES: [&str; 2] = ["light", "dark"];
 
 /// A screen, and the ops that lead to it from the one before.
-const SCREENS: [(&str, &[(&str, &str)]); 3] = [
+const SCREENS: [(&str, &[(&str, &str)]); 4] = [
     ("empty", &[]),
     (
         "response",
@@ -43,6 +43,15 @@ const SCREENS: [(&str, &[(&str, &str)]); 3] = [
         ],
     ),
     ("history", &[("tab", "1"), ("panel", "history")]),
+    (
+        "collection",
+        &[
+            ("panel", "collection"),
+            ("open", "{examples}"),
+            ("scroll-tree", ""),
+            ("request", "users/log-in.toml"),
+        ],
+    ),
 ];
 
 /// The pixels of a window, as rows of `rgb` bytes.
@@ -132,7 +141,11 @@ fn capture_all(
     let scale = scale.map_or("native".to_owned(), |percent| percent.to_string());
     for (screen, ops) in SCREENS {
         for (name, args) in ops {
-            op(&mut app, name, &args.replace("{server}", server))?;
+            let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/basic");
+            let args = args
+                .replace("{server}", server)
+                .replace("{examples}", &examples.display().to_string());
+            op(&mut app, name, &args)?;
             if *name == "send" {
                 let formatted =
                     app.ack_since("formatted", std::time::Instant::now(), NETWORK_OP_TIMEOUT);
