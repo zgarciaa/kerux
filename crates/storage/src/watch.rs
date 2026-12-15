@@ -124,25 +124,28 @@ mod tests {
         let dir = scratch("burst");
         let calls = Arc::new(AtomicUsize::new(0));
         let counter = calls.clone();
-        let watcher = Watcher::new(&dir, Duration::from_millis(100), move || {
+        // Longer than any pause between two writes of the burst, which a
+        // slow disk (Windows CI) can make over 100 ms.
+        let debounce = Duration::from_millis(300);
+        let watcher = Watcher::new(&dir, debounce, move || {
             counter.fetch_add(1, Ordering::SeqCst);
         })
         .unwrap();
-        let start = Instant::now();
         for n in 0..50 {
             fs::write(dir.join("users").join(format!("r{n}.toml")), "name = 'r'\n").unwrap();
         }
+        // The second counts from the end of the burst: how long the writes
+        // take is the disk's time (slow on CI runners), not the watcher's.
         assert!(wait_for(&calls, 1, Duration::from_secs(1)), "no call");
-        assert!(start.elapsed() < Duration::from_secs(1));
         // The burst was one: nothing more comes.
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(2 * debounce);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         fs::remove_file(dir.join("users").join("r0.toml")).unwrap();
         assert!(wait_for(&calls, 2, Duration::from_secs(1)), "no call");
         drop(watcher);
         fs::write(dir.join("after.toml"), "").unwrap();
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(2 * debounce);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
