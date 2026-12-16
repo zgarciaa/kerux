@@ -9,7 +9,7 @@ working.
 
 ## Open
 
-The next question is Q35.
+The next question is Q36.
 
 ### Q28
 
@@ -24,6 +24,29 @@ exchange (redirects and the body included), and redirects followed up to
 10 (reqwest's and Postman's default; one more is an error). A request-level
 setting in the file waits for spec v2 and for users asking. Blocks: nothing
 (milestone 7 is built on this answer; changing the defaults is one line).
+
+### Q35
+
+**What the URL in the editor means, and where its query goes.** Phase 2
+milestone 6 keeps the URL and the params table in step, "keeping
+encoding", but a request keeps two kinds of query: `query` params, literal
+text that is encoded once when sent, and a query written by hand in `url`,
+sent as written. The editor shows one URL. *Proposed (2026-12-15, followed
+by milestone 6):* the URL reads as a browser or curl would read it, so it
+means what it would mean there: `url`, then the enabled params, with spaces
+and non-ASCII letters shown as they are, `%XX` a byte and `+` a space. The
+characters that would split a param or change it are shown escaped (`%`
+before two hex digits, `&`, `#`, `+`, and `=` in a name); `{{name}}` is
+never touched. Typing in the URL makes its whole query params, the part
+written by hand in `url` too; the disabled params keep their places. A pair
+params cannot hold, a `{{name}}` alone that may stand for several, keeps
+the query in `url`. So a request opened and saved without typing in its URL
+keeps its file as it was, and one whose URL was typed in sends the same
+request but for how reserved characters are encoded (`,` becomes `%2C`).
+`+` read as a literal plus was the alternative: then `?q=a+b` pasted from a
+browser would send `a%2Bb`, which a server reads as `a+b` and not `a b`.
+Blocks: nothing (milestone 6 is built on this answer; the rules are in
+`kerux_core::view::query`).
 
 ## Answered
 
