@@ -141,7 +141,14 @@ top of it: new request / folder (prompt; Mod+N, menus), rename in the row (F2,
 double click), drag and drop (`Tree::destination`), delete to the OS trash
 (`kerux_storage::OsTrash`, own code, `os-trash` feature; Q21 amended),
 tabs follow (`Linked::moved`), a conflict shows a notice and reloads.
-Next: Phase 2 milestone 6.
+Milestone 6 (request editor) done 2026-12-16: URL ↔ params per Q35
+(`kerux_core::view::query`), `kerux_core::view::editor` (`Edit`, `apply`,
+`for_saving`, `is_edited`, `Resolvable` for `{{name}}` marks), params and
+headers tables (toggle, add, delete, drag to reorder), Mod+S saves through
+`Commands::save_request` (an unsaved tab asks a name), Mod+L focuses the
+URL; `Linked` keeps the whole request, drafts keep params and headers
+(Q34); golden file `crates/gui/tests/golden/saved-request.toml`.
+Next: Phase 2 milestone 7.
 
 ## Hard rules
 
