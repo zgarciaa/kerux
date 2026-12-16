@@ -6,6 +6,7 @@ use std::ops::{Range, RangeInclusive};
 
 use serde::Deserialize;
 
+use crate::model::{Method, Param, Request};
 use crate::new_collection::is_possible_name;
 use crate::vars::{Piece, parse};
 
@@ -129,28 +130,68 @@ impl State {
     }
 }
 
-/// An open tab: its method and URL, and the request of the collection it
-/// shows, if any.
+/// An open tab: the part of its request the editor shows, and the request
+/// of the collection it shows, if any.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Draft {
     pub method: String,
+    /// The request's `url`, without its params. A draft of an earlier
+    /// version has its whole URL here, params and all.
     pub url: String,
+    pub query: Vec<Param>,
+    pub headers: Vec<Param>,
     /// The path of its request in [`State::last_collection`]; `None` for a
     /// request that is not in the collection.
     pub request: Option<String>,
 }
 
 impl Draft {
-    /// What is kept of a draft: its method and its URL as typed (`{{name}}`
-    /// stays a name), without the text that may be a secret
-    /// ([Q34](../../../docs/open-questions.md#q34)): the `user:password@` and
-    /// the value of a param with a name like `api_key`.
+    /// A draft of a method and a URL as typed, without the text that may be
+    /// a secret ([Q34](../../../docs/open-questions.md#q34)): the
+    /// `user:password@` and the value of a param with a name like `api_key`.
     pub fn new(method: &str, url: &str) -> Self {
         Draft {
             method: method.to_owned(),
             url: without_secrets(url),
-            request: None,
+            ..Draft::default()
+        }
+    }
+
+    /// What is kept of `request` (Q34): its method, its URL as for
+    /// [`Draft::new`], and its params and headers, each with its value
+    /// dropped when its name may be a secret's. `{{name}}` stays a name, and
+    /// what is only variables is kept.
+    pub fn of(request: &Request) -> Self {
+        let rows = |rows: &[Param]| {
+            rows.iter()
+                .map(|row| Param {
+                    value: if is_possible_name(&row.name) && !is_only_variables(&row.value) {
+                        String::new()
+                    } else {
+                        row.value.clone()
+                    },
+                    ..row.clone()
+                })
+                .collect()
+        };
+        Draft {
+            query: rows(&request.query),
+            headers: rows(&request.headers),
+            ..Draft::new(request.method.as_str(), &request.url)
+        }
+    }
+
+    /// The request the editor shows for this draft, named `name`: its
+    /// method (`GET` if it is not a method), URL, params and headers.
+    pub fn to_request(&self, name: &str) -> Request {
+        Request {
+            method: Method::try_from(self.method.clone())
+                .unwrap_or_else(|_| Request::new("").method),
+            url: self.url.clone(),
+            query: self.query.clone(),
+            headers: self.headers.clone(),
+            ..Request::new(name)
         }
     }
 }
@@ -265,6 +306,43 @@ mod tests {
         ] {
             assert_eq!(kept(url), url);
         }
+    }
+
+    #[test]
+    fn drafts_keep_params_and_headers_without_what_may_be_secrets() {
+        let request = Request {
+            query: vec![
+                Param::new("page", "2"),
+                Param::new("api_key", "abc"),
+                Param {
+                    enabled: false,
+                    ..Param::new("token", "{{token}}")
+                },
+            ],
+            headers: vec![
+                Param::new("Accept", "application/json"),
+                Param::new("Authorization", "Bearer abc"),
+                Param::new("X-Api-Key", "{{key}}"),
+                Param::new("Cookie", "a=1"),
+            ],
+            url: "https://ana:pw@host/a".into(),
+            ..Request::new("R")
+        };
+        let draft = Draft::of(&request);
+        assert_eq!(draft.url, "https://host/a");
+        let values = |rows: &[Param]| rows.iter().map(|r| r.value.clone()).collect::<Vec<_>>();
+        assert_eq!(values(&draft.query), ["2", "", "{{token}}"]);
+        assert!(!draft.query[2].enabled);
+        assert_eq!(
+            values(&draft.headers),
+            ["application/json", "", "{{key}}", ""]
+        );
+        let back = draft.to_request("R");
+        assert_eq!(
+            (back.url.as_str(), back.headers.len()),
+            ("https://host/a", 4)
+        );
+        assert_eq!(Draft::default().to_request("").method.as_str(), "GET");
     }
 
     #[test]
