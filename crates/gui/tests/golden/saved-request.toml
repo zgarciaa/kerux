@@ -1,0 +1,12 @@
+name = "Get items"
+method = "PUT"
+url = "https://a.test/items"
+query = [
+  { name = "q", value = "José Pérez" },
+  { name = "tag", value = "a&b", enabled = false },
+  { name = "flag", value = "" },
+]
+headers = [
+  { name = "Accept", value = "application/json" },
+  { name = "X-Trace", value = "{{trace}}", enabled = false },
+]

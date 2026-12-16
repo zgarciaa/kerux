@@ -82,8 +82,11 @@ pub(crate) enum CollectionEvent {
 /// A done edit, for the tabs that show its requests.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Edited {
-    /// A new request, at `path`.
-    NewRequest { path: String },
+    /// A new request, at `path`; `from_tab` when it is the active tab's
+    /// request, saved.
+    NewRequest { path: String, from_tab: bool },
+    /// The request at `path` was saved.
+    Saved { path: String },
     /// A new folder, or a reorder: no tab changes.
     Other,
     /// The request or folder at `from` is now at `to`; `before`: the
@@ -100,11 +103,33 @@ pub(crate) enum Edited {
 /// A change to the tree: one `core` command.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Edit {
-    NewRequest { dir: String, name: String },
-    NewFolder { dir: String, name: String },
-    Rename { path: String, name: String },
-    Move { path: String, to: Destination },
-    Delete { path: String },
+    /// A request named `name`; with what `request` has, when it is an
+    /// unsaved tab being saved.
+    NewRequest {
+        dir: String,
+        name: String,
+        request: Option<Box<Request>>,
+    },
+    /// The request at `path` saved as it is in its tab.
+    Save {
+        path: String,
+        request: Box<Request>,
+    },
+    NewFolder {
+        dir: String,
+        name: String,
+    },
+    Rename {
+        path: String,
+        name: String,
+    },
+    Move {
+        path: String,
+        to: Destination,
+    },
+    Delete {
+        path: String,
+    },
 }
 
 impl Edit {
@@ -116,8 +141,20 @@ impl Edit {
         collection: &mut Collection,
     ) -> Result<Option<String>, CommandError> {
         let path = match self {
-            Edit::NewRequest { dir, name } => {
-                commands.create_request(collection, dir, Request::new(name.clone()), None)
+            Edit::NewRequest { dir, name, request } => {
+                let request = match request {
+                    Some(request) => Request {
+                        name: name.clone(),
+                        ..(**request).clone()
+                    },
+                    None => Request::new(name.clone()),
+                };
+                commands.create_request(collection, dir, request, None)
+            }
+            Edit::Save { path, request } => {
+                return commands
+                    .save_request(collection, path, (**request).clone())
+                    .map(|()| None);
             }
             Edit::NewFolder { dir, name } => commands.create_folder(collection, dir, name, None),
             Edit::Rename { path, name } => commands.rename(collection, path, name),
@@ -615,7 +652,11 @@ impl CollectionView {
             self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
         }
         let done = match (edit, path) {
-            (Edit::NewRequest { .. }, Some(path)) => Edited::NewRequest { path },
+            (Edit::NewRequest { request, .. }, Some(path)) => Edited::NewRequest {
+                path,
+                from_tab: request.is_some(),
+            },
+            (Edit::Save { path, .. }, _) => Edited::Saved { path: path.clone() },
             (Edit::Rename { path: from, .. } | Edit::Move { path: from, .. }, Some(to))
                 if from.trim_end_matches('/') != to =>
             {
@@ -642,13 +683,28 @@ impl CollectionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.prompt(kind, dir, None, window, cx);
+    }
+
+    /// Asks for a name and makes the request or folder; a request gets what
+    /// `request` has, if given.
+    fn prompt(
+        &mut self,
+        kind: EntryKind,
+        dir: String,
+        request: Option<Request>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.open.is_none() {
             return;
         }
-        let (title, placeholder) = match kind {
-            EntryKind::Request => ("New request", "Request name"),
-            EntryKind::Folder => ("New folder", "Folder name"),
+        let (title, placeholder) = match (kind, &request) {
+            (EntryKind::Request, None) => ("New request", "Request name"),
+            (EntryKind::Request, Some(_)) => ("Save request", "Request name"),
+            (EntryKind::Folder, _) => ("New folder", "Folder name"),
         };
+        let request = request.map(Box::new);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let this = cx.entity().downgrade();
         let create: Submit = {
@@ -660,7 +716,11 @@ impl CollectionView {
                 }
                 let dir = dir.clone();
                 let edit = match kind {
-                    EntryKind::Request => Edit::NewRequest { dir, name },
+                    EntryKind::Request => Edit::NewRequest {
+                        dir,
+                        name,
+                        request: request.clone(),
+                    },
                     EntryKind::Folder => Edit::NewFolder { dir, name },
                 };
                 let _ = this.update(cx, |this, cx| this.edit(edit, cx));
@@ -714,6 +774,23 @@ impl CollectionView {
         };
         let dir = open.tree.new_entry_dir().to_owned();
         self.prompt_new(EntryKind::Request, dir, window, cx);
+        true
+    }
+
+    /// Mod+S on an unsaved tab: asks a name and saves `request` as a new
+    /// request where Mod+N would make one. Returns whether a collection is
+    /// open to have it.
+    pub(crate) fn save_new(
+        &mut self,
+        request: Request,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(open) = &self.open else {
+            return false;
+        };
+        let dir = open.tree.new_entry_dir().to_owned();
+        self.prompt(EntryKind::Request, dir, Some(request), window, cx);
         true
     }
 
