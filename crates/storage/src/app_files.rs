@@ -12,6 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use kerux_core::app::{Settings, State};
+use kerux_core::model::Param;
 use serde::de::DeserializeOwned;
 
 use crate::history::create_private;
@@ -117,11 +118,33 @@ fn state_text(state: &State) -> String {
             basic(&tab.method),
             basic(&tab.url)
         );
+        rows(&mut out, "query", &tab.query);
+        rows(&mut out, "headers", &tab.headers);
         if let Some(request) = &tab.request {
             let _ = writeln!(out, "request = {}", basic(request));
         }
     }
     out
+}
+
+/// `key = [{ name = "…", value = "…" }, …]`, with `enabled = false` on the
+/// disabled rows; nothing when there are none.
+fn rows(out: &mut String, key: &str, rows: &[Param]) {
+    if rows.is_empty() {
+        return;
+    }
+    let rows: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            let off = if row.enabled { "" } else { ", enabled = false" };
+            format!(
+                "{{ name = {}, value = {}{off} }}",
+                basic(&row.name),
+                basic(&row.value)
+            )
+        })
+        .collect();
+    let _ = writeln!(out, "{key} = [{}]", rows.join(", "));
 }
 
 fn error(path: &Path, why: impl fmt::Display) -> AppFileError {
@@ -213,6 +236,17 @@ mod tests {
                 Draft {
                     request: Some("users/get-user.toml".into()),
                     ..Draft::new("GET", "{{base}}/users/1")
+                },
+                Draft {
+                    query: vec![
+                        Param::new("q", "a \"b\""),
+                        Param {
+                            enabled: false,
+                            ..Param::new("page", "")
+                        },
+                    ],
+                    headers: vec![Param::new("Accept", "*/*")],
+                    ..Draft::new("GET", "{{base}}/search")
                 },
             ],
         };
