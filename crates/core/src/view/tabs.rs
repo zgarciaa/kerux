@@ -4,6 +4,7 @@
 
 use crate::app::Draft;
 use crate::model::{Collection, FileError, Item, Request, RequestEntry, Revision};
+use crate::view::query;
 
 /// A list of tabs that is never empty.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,31 +89,9 @@ impl<T> Tabs<T> {
 }
 
 /// The URL the editor shows for `request`: its `url` with its enabled
-/// `query` params after it, as written (`{{name}}` stays, nothing is
-/// encoded), before a `#fragment`.
+/// `query` params after it ([`query::editor_url`]).
 pub fn request_url(request: &Request) -> String {
-    let (base, fragment) = request
-        .url
-        .split_at(request.url.find('#').unwrap_or(request.url.len()));
-    let mut out = base.to_owned();
-    let mut separator = match base.find('?') {
-        None => Some('?'),
-        Some(_) if base.ends_with(['?', '&']) => None,
-        Some(_) => Some('&'),
-    };
-    for param in request.query.iter().filter(|param| param.enabled) {
-        if let Some(separator) = separator {
-            out.push(separator);
-        }
-        separator = Some('&');
-        out.push_str(&param.name);
-        if !param.value.is_empty() {
-            out.push('=');
-            out.push_str(&param.value);
-        }
-    }
-    out.push_str(fragment);
-    out
+    query::editor_url(&request.url, &request.query)
 }
 
 /// Why a tab's request no longer matches its file, when its edits were kept
