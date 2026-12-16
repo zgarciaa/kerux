@@ -72,12 +72,14 @@ pub fn split_url(text: &str, before: &[Param]) -> (String, Vec<Param>) {
 
 /// `before` with its enabled params replaced by `enabled`. The params at the
 /// start and at the end that did not change stay where they are, and so does
-/// every disabled param; the ones in between take the places of those they
+/// every param the URL does not show: a disabled one, or a row whose name and
+/// value are still empty. The ones in between take the places of those they
 /// replace, in order. Params with no place to take go right after the last
 /// replaced one, or, when none was replaced, right before the next enabled
-/// param that stayed (last if there is none).
+/// param that stayed; if there is none, last but for the empty rows at the
+/// end.
 pub fn merge(before: &[Param], enabled: Vec<Param>) -> Vec<Param> {
-    let old: Vec<&Param> = before.iter().filter(|param| param.enabled).collect();
+    let old: Vec<&Param> = before.iter().filter(|param| is_shown(param)).collect();
     let prefix = old
         .iter()
         .zip(&enabled)
@@ -98,7 +100,7 @@ pub fn merge(before: &[Param], enabled: Vec<Param>) -> Vec<Param> {
     let mut seen = 0;
     let mut inserted = old_middle.is_empty().then_some(false);
     for param in before {
-        if !param.enabled {
+        if !is_shown(param) {
             out.push(param.clone());
             continue;
         }
@@ -117,8 +119,20 @@ pub fn merge(before: &[Param], enabled: Vec<Param>) -> Vec<Param> {
             out.push(param.clone());
         }
     }
-    out.extend(new_middle);
+    let empty_end = out.iter().rev().take_while(|param| is_blank(param)).count();
+    let at = out.len() - empty_end;
+    out.splice(at..at, new_middle);
     out
+}
+
+/// Whether the editor's URL shows `param`.
+fn is_shown(param: &Param) -> bool {
+    param.enabled && !is_blank(param)
+}
+
+/// A row added and not filled yet.
+pub(crate) fn is_blank(param: &Param) -> bool {
+    param.name.is_empty() && param.value.is_empty()
 }
 
 /// Appends the template `text` as the URL shows it: the characters that would
@@ -135,8 +149,7 @@ fn escape(text: &str, name: bool, out: &mut String) {
             out.push_str(&text[range]);
             continue;
         }
-        let mut chars = literal.char_indices().peekable();
-        while let Some((at, c)) = chars.next() {
+        for (at, c) in literal.char_indices() {
             match c {
                 '%' if starts_with_hex_pair(&literal[at + 1..]) => out.push_str("%25"),
                 '&' => out.push_str("%26"),

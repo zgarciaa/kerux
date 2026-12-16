@@ -14,6 +14,7 @@ mod resolve;
 mod secrets;
 mod template;
 
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
 use std::path::Path;
@@ -224,6 +225,18 @@ impl<'a> Scope<'a> {
         self.layers
             .iter()
             .any(|layer| matches!(layer.table.get(name), Some(Binding::Secret(_))))
+    }
+
+    /// Every name some layer defines, once each.
+    pub fn names(&self) -> BTreeSet<&'a str> {
+        let mut names = BTreeSet::new();
+        for layer in &self.layers {
+            match layer.table {
+                Table::Plain(vars) => names.extend(vars.iter().map(|(name, _)| name)),
+                Table::Decls(decls) => names.extend(decls.iter().map(|(name, _)| name)),
+            }
+        }
+        names
     }
 
     /// Where variables come from, highest precedence first.
