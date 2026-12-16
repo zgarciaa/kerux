@@ -75,7 +75,12 @@ actions!(
         /// Drop the name being edited in the tree.
         CancelRename,
         /// Delete the selected request or folder, after asking.
-        DeleteSelected
+        DeleteSelected,
+        /// Save the active tab's request to its file; an unsaved one goes in
+        /// the collection, after asking its name.
+        SaveRequest,
+        /// Put the focus on the active tab's URL.
+        FocusUrl
     ]
 );
 

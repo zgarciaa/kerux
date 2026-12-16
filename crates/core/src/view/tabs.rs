@@ -4,6 +4,7 @@
 
 use crate::app::Draft;
 use crate::model::{Collection, FileError, Item, Request, RequestEntry, Revision};
+use crate::view::editor;
 
 /// A list of tabs that is never empty.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,31 +89,9 @@ impl<T> Tabs<T> {
 }
 
 /// The URL the editor shows for `request`: its `url` with its enabled
-/// `query` params after it, as written (`{{name}}` stays, nothing is
-/// encoded), before a `#fragment`.
+/// `query` params after it ([`editor::editor_url`]).
 pub fn request_url(request: &Request) -> String {
-    let (base, fragment) = request
-        .url
-        .split_at(request.url.find('#').unwrap_or(request.url.len()));
-    let mut out = base.to_owned();
-    let mut separator = match base.find('?') {
-        None => Some('?'),
-        Some(_) if base.ends_with(['?', '&']) => None,
-        Some(_) => Some('&'),
-    };
-    for param in request.query.iter().filter(|param| param.enabled) {
-        if let Some(separator) = separator {
-            out.push(separator);
-        }
-        separator = Some('&');
-        out.push_str(&param.name);
-        if !param.value.is_empty() {
-            out.push('=');
-            out.push_str(&param.value);
-        }
-    }
-    out.push_str(fragment);
-    out
+    editor::editor_url(request)
 }
 
 /// Why a tab's request no longer matches its file, when its edits were kept
@@ -128,7 +107,7 @@ pub enum DiskFlag {
 }
 
 /// What a tab that shows a request of the collection knows of its file.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Linked {
     /// Relative to the collection folder, with `/` separators.
     pub path: String,
@@ -137,20 +116,20 @@ pub struct Linked {
     /// The file as the tab read it; `None` until then (a tab restored at
     /// start, before the collection loaded).
     revision: Option<Revision>,
-    /// The method and URL the file has, as the editor shows them.
-    saved: (String, String),
+    /// The request in the file; `None` until the file is read.
+    saved: Option<Request>,
     flag: Option<DiskFlag>,
 }
 
 impl Linked {
     /// A tab that shows `entry`, the request at `path`. Its editor shows
-    /// [`Linked::editor`].
+    /// [`Linked::saved`].
     pub fn new(path: &str, entry: &RequestEntry) -> Self {
         Linked {
             path: path.to_owned(),
             name: entry.request.name.clone(),
             revision: Some(entry.revision),
-            saved: editor_text(&entry.request),
+            saved: Some(entry.request.clone()),
             flag: None,
         }
     }
@@ -163,19 +142,22 @@ impl Linked {
             path: path.to_owned(),
             name: file_name.trim_end_matches(".toml").to_owned(),
             revision: None,
-            saved: Default::default(),
+            saved: None,
             flag: None,
         }
     }
 
-    /// The method and URL of the file, for the editor.
-    pub fn editor(&self) -> (&str, &str) {
-        (&self.saved.0, &self.saved.1)
+    /// The request in the file, once read.
+    pub fn saved(&self) -> Option<&Request> {
+        self.saved.as_ref()
     }
 
-    /// Whether the editor's method and URL differ from the file's.
-    pub fn is_edited(&self, method: &str, url: &str) -> bool {
-        self.revision.is_none() || (method, url) != self.editor()
+    /// Whether the editor's `request` differs from the file's
+    /// ([`editor::is_edited`]); always, before the file is read.
+    pub fn is_edited(&self, request: &Request) -> bool {
+        self.saved
+            .as_ref()
+            .is_none_or(|saved| editor::is_edited(request, saved))
     }
 
     /// Why the edits were kept over the file; `None` when the tab matches
@@ -212,28 +194,24 @@ impl Linked {
         {
             self.name = now.request.name.clone();
             self.revision = Some(now.revision);
-            self.saved = editor_text(&now.request);
+            self.saved = Some(now.request.clone());
             self.flag = None;
         }
         true
     }
 
-    /// The collection was loaded again. A tab without edits follows its file;
-    /// one with edits keeps them and is flagged, and keeps the revision it
-    /// read, so that the flag goes only if the file comes back to it.
-    /// Returns the method and URL the editor must show now, when they
-    /// change.
+    /// The collection was loaded again; `request` is what the editor shows.
+    /// A tab without edits follows its file; one with edits keeps them and
+    /// is flagged, and keeps the revision it read, so that the flag goes only
+    /// if the file comes back to it. Returns the request the editor must
+    /// show now, when it changes.
     ///
     /// A restored tab whose editor shows what was kept of its file (the
-    /// same, but for the text a [`Draft`] leaves out) takes the whole file;
-    /// one that shows something else was edited before the app quit, and
-    /// is not flagged.
-    pub fn reload(
-        &mut self,
-        collection: &Collection,
-        method: &str,
-        url: &str,
-    ) -> Option<(String, String)> {
+    /// same, but for the text a [`Draft`] leaves out) takes the whole file.
+    /// One that shows something else was edited before the app quit, and is
+    /// not flagged: it takes the file with its edits (method, URL, params,
+    /// headers) over it.
+    pub fn reload(&mut self, collection: &Collection, request: &Request) -> Option<Request> {
         let entry = match find(collection, &self.path) {
             Found::Request(entry) => entry,
             Found::Broken(error) => {
@@ -249,28 +227,32 @@ impl Linked {
             self.flag = None;
             return None;
         }
-        let file = editor_text(&entry.request);
-        let restored = self.revision.is_none();
-        let follows = if restored {
-            Draft::new(method, url) == Draft::new(&file.0, &file.1)
+        let file = &entry.request;
+        let restored = self.saved.is_none();
+        let show = if restored {
+            if Draft::of(request) == Draft::of(file) {
+                Some(file.clone())
+            } else {
+                Some(Request {
+                    method: request.method.clone(),
+                    url: request.url.clone(),
+                    query: request.query.clone(),
+                    headers: request.headers.clone(),
+                    ..file.clone()
+                })
+            }
+        } else if !self.is_edited(request) || !editor::is_edited(request, file) {
+            Some(file.clone())
         } else {
-            !self.is_edited(method, url) || (method, url) == (file.0.as_str(), file.1.as_str())
-        };
-        if !follows && !restored {
             self.flag = Some(DiskFlag::Changed);
             return None;
-        }
-        self.name = entry.request.name.clone();
+        };
+        self.name = file.name.clone();
         self.revision = Some(entry.revision);
-        self.saved = file;
+        self.saved = Some(file.clone());
         self.flag = None;
-        follows.then(|| self.saved.clone())
+        show
     }
-}
-
-/// The method and URL the editor shows for `request`.
-fn editor_text(request: &Request) -> (String, String) {
-    (request.method.as_str().to_owned(), request_url(request))
 }
 
 enum Found<'a> {
@@ -402,52 +384,69 @@ mod tests {
         Linked::new("users/get.toml", entry)
     }
 
+    /// What the editor shows for a method and a URL.
+    fn shown(method: &str, url: &str) -> Request {
+        request("Get", method, url)
+    }
+
     #[test]
     fn a_tab_without_edits_follows_its_file() {
         let mut tab = linked(&one("GET", "/a", b"1"));
-        assert_eq!(tab.editor(), ("GET", "/a"));
-        assert!(!tab.is_edited("GET", "/a"));
+        assert_eq!(tab.saved(), Some(&shown("GET", "/a")));
+        assert!(!tab.is_edited(&shown("GET", "/a")));
         // Nothing changed on disk.
-        assert_eq!(tab.reload(&one("GET", "/a", b"1"), "GET", "/a"), None);
+        assert_eq!(
+            tab.reload(&one("GET", "/a", b"1"), &shown("GET", "/a")),
+            None
+        );
         let changed = one("POST", "/b", b"2");
         assert_eq!(
-            tab.reload(&changed, "GET", "/a"),
-            Some(("POST".into(), "/b".into()))
+            tab.reload(&changed, &shown("GET", "/a")),
+            Some(shown("POST", "/b"))
         );
-        assert_eq!((tab.editor(), tab.flag()), (("POST", "/b"), None));
+        assert_eq!(
+            (tab.saved(), tab.flag()),
+            (Some(&shown("POST", "/b")), None)
+        );
     }
 
     #[test]
     fn a_tab_with_edits_is_flagged_until_its_file_comes_back() {
         let mut tab = linked(&one("GET", "/a", b"1"));
-        assert!(tab.is_edited("GET", "/a/x"));
+        let edited = shown("GET", "/a/x");
+        assert!(tab.is_edited(&edited));
         let changed = one("GET", "/b", b"2");
-        assert_eq!(tab.reload(&changed, "GET", "/a/x"), None);
+        assert_eq!(tab.reload(&changed, &edited), None);
         assert_eq!(tab.flag(), Some(&DiskFlag::Changed));
         // Another reload keeps the flag; the file as it was clears it.
-        assert_eq!(tab.reload(&changed, "GET", "/a/x"), None);
+        assert_eq!(tab.reload(&changed, &edited), None);
         assert_eq!(tab.flag(), Some(&DiskFlag::Changed));
-        assert_eq!(tab.reload(&one("GET", "/a", b"1"), "GET", "/a/x"), None);
+        assert_eq!(tab.reload(&one("GET", "/a", b"1"), &edited), None);
         assert_eq!(tab.flag(), None);
         // Edits that match the new file are not a conflict.
         assert_eq!(
-            tab.reload(&one("GET", "/a/x", b"3"), "GET", "/a/x"),
-            Some(("GET".into(), "/a/x".into()))
+            tab.reload(&one("GET", "/a/x", b"3"), &edited),
+            Some(edited.clone())
         );
         assert_eq!(tab.flag(), None);
+        // A header is an edit too.
+        let mut with_header = edited.clone();
+        with_header.headers.push(Param::new("Accept", "*/*"));
+        assert!(tab.is_edited(&with_header));
     }
 
     #[test]
     fn a_tab_whose_file_goes_or_breaks_is_flagged() {
         let mut tab = linked(&one("GET", "/a", b"1"));
-        assert_eq!(tab.reload(&collection(Vec::new()), "GET", "/a"), None);
+        let editor = shown("GET", "/a");
+        assert_eq!(tab.reload(&collection(Vec::new()), &editor), None);
         assert_eq!(tab.flag(), Some(&DiskFlag::Removed));
         let bad = collection(vec![folder(
             "users",
             None,
             vec![broken(EntryKind::Request, "get.toml", "users/get.toml")],
         )]);
-        tab.reload(&bad, "GET", "/a");
+        tab.reload(&bad, &editor);
         assert_eq!(
             tab.flag(),
             Some(&DiskFlag::Broken("users/get.toml: expected `=`".into()))
@@ -458,12 +457,12 @@ mod tests {
             "users",
             "users/folder.toml",
         )]);
-        tab.reload(&bad, "GET", "/a");
+        tab.reload(&bad, &editor);
         assert_eq!(
             tab.flag(),
             Some(&DiskFlag::Broken("users/folder.toml: expected `=`".into()))
         );
-        assert_eq!(tab.reload(&one("GET", "/a", b"1"), "GET", "/a"), None);
+        assert_eq!(tab.reload(&one("GET", "/a", b"1"), &editor), None);
         assert_eq!(tab.flag(), None);
     }
 
@@ -471,20 +470,32 @@ mod tests {
     fn a_restored_tab_takes_its_file_unless_it_was_edited() {
         let mut tab = Linked::restored("users/get.toml");
         assert_eq!(tab.name, "get");
-        assert!(tab.is_edited("GET", ""));
+        assert!(tab.is_edited(&shown("GET", "")));
         // What a draft kept of the URL: the password is not there.
-        let file = one("GET", "https://ana:pw@host/a", b"1");
-        assert_eq!(
-            tab.reload(&file, "GET", "https://host/a"),
-            Some(("GET".into(), "https://ana:pw@host/a".into()))
-        );
+        let mut file = one("GET", "https://ana:pw@host/a", b"1");
+        let Some(Item::Folder(users)) = file.items.first_mut() else {
+            unreachable!()
+        };
+        let Item::Request(entry) = &mut users.items[0] else {
+            unreachable!()
+        };
+        entry.request.headers = vec![Param::new("Authorization", "Bearer abc")];
+        entry.request.description = Some("kept in the file".into());
+        let whole = entry.request.clone();
+        let draft = Draft::of(&whole).to_request("get");
+        assert_eq!(tab.reload(&file, &draft), Some(whole.clone()));
         assert_eq!((tab.name.as_str(), tab.flag()), ("Get", None));
 
+        // Edited before the app quit: the edits over the rest of the file.
         let mut tab = Linked::restored("users/get.toml");
-        assert_eq!(tab.reload(&file, "GET", "https://host/b"), None);
+        let mut edited = draft.clone();
+        edited.url = "https://host/b".into();
+        let shown = tab.reload(&file, &edited).unwrap();
+        assert_eq!(shown.url, "https://host/b");
+        assert_eq!(shown.description.as_deref(), Some("kept in the file"));
         assert_eq!(tab.flag(), None);
-        assert!(tab.is_edited("GET", "https://host/b"));
-        assert!(!tab.is_edited("GET", "https://ana:pw@host/a"));
+        assert!(tab.is_edited(&shown));
+        assert!(!tab.is_edited(&whole));
     }
 
     #[test]
@@ -507,9 +518,9 @@ mod tests {
             ("users/fetch.toml", "Fetch")
         );
         // The reload after it finds the file as the tab read it.
-        assert_eq!(tab.reload(&renamed, "GET", "/a/edited"), None);
+        assert_eq!(tab.reload(&renamed, &shown("GET", "/a/edited")), None);
         assert_eq!(tab.flag(), None);
-        assert!(tab.is_edited("GET", "/a/edited"));
+        assert!(tab.is_edited(&shown("GET", "/a/edited")));
 
         // A folder it is in moves.
         let moved = collection(vec![folder(
@@ -523,7 +534,7 @@ mod tests {
         )]);
         assert!(tab.moved("users/", "team/users/", &renamed, &moved));
         assert_eq!(tab.path, "team/users/fetch.toml");
-        assert_eq!(tab.reload(&moved, "GET", "/a/edited"), None);
+        assert_eq!(tab.reload(&moved, &shown("GET", "/a/edited")), None);
         assert_eq!(tab.flag(), None);
 
         // A tab that had not read the file as it was before keeps waiting
@@ -535,7 +546,7 @@ mod tests {
         )]);
         let mut stale = linked(&one("GET", "/a", b"0"));
         assert!(stale.moved("users/get.toml", "fetch.toml", &before, &renamed));
-        assert_eq!(stale.reload(&renamed, "GET", "/a/x"), None);
+        assert_eq!(stale.reload(&renamed, &shown("GET", "/a/x")), None);
         assert_eq!(stale.flag(), Some(&DiskFlag::Changed));
     }
 

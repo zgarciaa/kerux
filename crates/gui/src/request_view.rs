@@ -1,5 +1,10 @@
 //! The request view, the content of a tab: the request editor (method, URL,
-//! Send / Cancel) over the response pane.
+//! Send / Cancel, the params and headers) over the response pane.
+//!
+//! The editor holds the whole request and edits it through
+//! `kerux_core::view::editor`: typing in the URL fills the params table, and
+//! editing the table writes the URL again. `{{variables}}` are marked in
+//! every input, those that do not resolve in red.
 //!
 //! Send hands the request to the `HttpClient` (the engine thread in the app)
 //! and awaits its handle in a foreground task, so the UI thread never waits
@@ -10,18 +15,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::{
-    ActiveTheme as _, IndexPath,
+    ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Theme,
     button::{Button, ButtonVariants as _},
-    input::{Input, InputEvent, InputState, Position},
-    select::{Select, SelectEvent, SelectState},
+    checkbox::Checkbox,
+    input::{Input, InputEvent, InputState, Position, TextDecoration},
+    select::{Select, SelectState},
+    tab::{Tab, TabBar},
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, AsyncApp, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy,
-    SharedString, Styled as _, Subscription, Task, UniformListScrollHandle, WeakEntity, Window,
-    div, relative, uniform_list,
+    Focusable, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    UnderlineStyle, UniformListScrollHandle, WeakEntity, Window, div, px, relative, uniform_list,
 };
 use kerux_core::app::Draft;
+use kerux_core::model::{Method, Request};
+use kerux_core::view::editor::{self, Edit, Resolvable, Rows, editor_url};
 use kerux_core::view::json::{Formatter, Layout, LineIndex, Step};
 use kerux_core::{Canceller, HttpClient, HttpError, PreparedRequest, Response};
 
@@ -118,11 +128,52 @@ struct InFlight {
     _task: Task<()>,
 }
 
-/// One request: the bar with method, URL and Send, and the response pane.
+/// The inputs of one row of a key / value table.
+struct RowInputs {
+    name: Entity<InputState>,
+    value: Entity<InputState>,
+    _subscriptions: [Subscription; 2],
+}
+
+/// A row of a table being dragged to another place; it draws itself under
+/// the pointer.
+#[derive(Clone, Debug)]
+struct DraggedRow {
+    rows: Rows,
+    index: usize,
+    label: SharedString,
+}
+
+impl Render for DraggedRow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .child(self.label.clone())
+    }
+}
+
+/// One request: the bar with method, URL and Send, the params and headers,
+/// and the response pane.
 pub struct RequestView {
     focus_handle: FocusHandle,
-    method: Entity<SelectState<Vec<&'static str>>>,
+    /// What the editor shows, whole: what it does not edit yet (body, auth)
+    /// comes from the file and goes back to it.
+    request: Request,
+    method: Entity<SelectState<Vec<SharedString>>>,
     url: Entity<InputState>,
+    /// The table shown under the URL.
+    section: Rows,
+    params: Vec<RowInputs>,
+    headers: Vec<RowInputs>,
+    /// The variables that resolve where the request is, for highlighting.
+    resolvable: Arc<Resolvable>,
     client: Arc<dyn HttpClient>,
     split: Entity<SplitLayout>,
     state: RequestState,
@@ -132,49 +183,71 @@ pub struct RequestView {
 }
 
 impl RequestView {
-    /// A view with `draft` in its bar; a method it does not offer is GET.
+    /// A view that edits `request`.
     pub(crate) fn new(
         client: Arc<dyn HttpClient>,
         split: Entity<SplitLayout>,
-        draft: &Draft,
+        request: Request,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let row = METHODS.iter().position(|method| *method == draft.method);
-        let selected = IndexPath::default().row(row.unwrap_or(0));
-        let method = cx.new(|cx| SelectState::new(METHODS.to_vec(), Some(selected), window, cx));
+        let (items, selected) = method_items(request.method.as_str());
+        let method = cx.new(|cx| SelectState::new(items, Some(selected), window, cx));
         let url = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("https://example.com")
-                .default_value(draft.url.clone())
+                .default_value(editor_url(&request))
         });
         // Enter in the URL input sends, as in a browser's address bar. The
         // input also reports the send key (ctrl/cmd-enter) as a secondary
         // `PressEnter`; that one is left to the key binding, or Send would
         // fire twice.
-        let on_url = cx.subscribe_in(&url, window, |this, _, event, window, cx| match event {
+        let on_url = cx.subscribe_in(&url, window, |this, url, event, window, cx| match event {
             InputEvent::PressEnter {
                 secondary: false, ..
             } => dispatch_send(&this.focus_handle, window, cx),
-            // The tab shows the URL, and the app keeps it.
-            InputEvent::Change => cx.notify(),
+            InputEvent::Change => {
+                let text = url.read(cx).value().to_string();
+                editor::apply(&mut this.request, Edit::Url(text));
+                this.highlight(url, cx);
+                this.sync_rows(Rows::Params, window, cx);
+                cx.notify();
+            }
             _ => {}
         });
-        let on_method = cx.subscribe(&method, |_, _, _: &SelectEvent<Vec<&'static str>>, cx| {
-            cx.notify()
+        // Observed rather than subscribed: a method set from code emits no
+        // event.
+        let on_method = cx.observe(&method, |this, select, cx| {
+            let chosen = select.read(cx).selected_value().cloned();
+            if let Some(method) = chosen.and_then(|m| Method::try_from(m.to_string()).ok())
+                && method != this.request.method
+            {
+                editor::apply(&mut this.request, Edit::Method(method));
+                cx.notify();
+            }
         });
+        // The marks hold the theme's colors: a new theme marks again.
+        let on_theme = cx.observe_global::<Theme>(|this, cx| this.highlight_all(cx));
 
-        Self {
+        let mut this = Self {
             focus_handle: cx.focus_handle(),
+            request,
             method,
             url,
+            section: Rows::Params,
+            params: Vec::new(),
+            headers: Vec::new(),
+            resolvable: Arc::default(),
             client,
             split,
             state: RequestState::Idle,
             in_flight: None,
             viewer: None,
-            _subscriptions: vec![on_url, on_method],
-        }
+            _subscriptions: vec![on_url, on_method, on_theme],
+        };
+        this.sync_rows(Rows::Params, window, cx);
+        this.sync_rows(Rows::Headers, window, cx);
+        this
     }
 
     /// Where the request is.
@@ -182,13 +255,14 @@ impl RequestView {
         &self.state
     }
 
+    /// The request the editor shows.
+    pub fn request(&self) -> &Request {
+        &self.request
+    }
+
     /// The selected method.
-    pub fn method(&self, cx: &App) -> &'static str {
-        self.method
-            .read(cx)
-            .selected_value()
-            .copied()
-            .unwrap_or(METHODS[0])
+    pub fn method(&self) -> &str {
+        self.request.method.as_str()
     }
 
     /// The URL as typed.
@@ -196,28 +270,202 @@ impl RequestView {
         self.url.read(cx).value()
     }
 
-    /// What the bar says, as the app keeps it for the next run.
-    pub(crate) fn draft(&self, cx: &App) -> Draft {
-        Draft::new(self.method(cx), &self.url(cx))
+    /// What the app keeps of the request for the next run.
+    pub(crate) fn draft(&self) -> Draft {
+        Draft::of(&self.request)
     }
 
-    /// Puts `method` and `url` in the bar; a method it does not offer is
-    /// GET.
+    /// Shows `request` instead of what the editor had: the file it shows
+    /// was read again.
     pub(crate) fn set_request(
         &mut self,
-        method: &str,
-        url: &str,
+        request: Request,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let row = METHODS.iter().position(|known| *known == method);
-        let selected = IndexPath::default().row(row.unwrap_or(0));
+        let (items, selected) = method_items(request.method.as_str());
         self.method.update(cx, |select, cx| {
+            select.set_items(items, window, cx);
             select.set_selected_index(Some(selected), window, cx);
         });
+        self.request = request;
+        let url = editor_url(&self.request);
         self.url
-            .update(cx, |input, cx| input.set_value(url.to_owned(), window, cx));
+            .update(cx, |input, cx| input.set_value(url, window, cx));
+        self.highlight(&self.url.clone(), cx);
+        self.sync_rows(Rows::Params, window, cx);
+        self.sync_rows(Rows::Headers, window, cx);
         cx.notify();
+    }
+
+    /// The variables that resolve where the request is changed: the
+    /// collection loaded.
+    pub(crate) fn set_resolvable(&mut self, resolvable: Arc<Resolvable>, cx: &mut Context<Self>) {
+        if self.resolvable == resolvable {
+            return;
+        }
+        self.resolvable = resolvable;
+        self.highlight_all(cx);
+    }
+
+    /// Marks the variables in every input again.
+    fn highlight_all(&mut self, cx: &mut Context<Self>) {
+        let mut inputs = vec![self.url.clone()];
+        for row in self.params.iter().chain(&self.headers) {
+            inputs.push(row.name.clone());
+            inputs.push(row.value.clone());
+        }
+        for input in &inputs {
+            self.highlight(input, cx);
+        }
+        cx.notify();
+    }
+
+    /// Marks the variables in `input`: those that resolve and those that do
+    /// not.
+    fn highlight(&self, input: &Entity<InputState>, cx: &mut App) {
+        let theme = cx.theme();
+        let resolved = HighlightStyle {
+            color: Some(theme.cyan),
+            ..HighlightStyle::default()
+        };
+        let unresolved = HighlightStyle {
+            color: Some(theme.red),
+            underline: Some(UnderlineStyle {
+                thickness: px(1.),
+                color: Some(theme.red),
+                wavy: true,
+            }),
+            ..HighlightStyle::default()
+        };
+        let text = input.read(cx).value();
+        let decorations = self
+            .resolvable
+            .spans(&text)
+            .into_iter()
+            .map(|span| {
+                let style = if span.resolved { resolved } else { unresolved };
+                TextDecoration::new(span.range, style)
+            })
+            .collect();
+        input.update(cx, |input, cx| input.set_decorations(decorations, cx));
+    }
+
+    /// The inputs of a table follow its rows: one pair per row, each showing
+    /// its row's name and value.
+    fn sync_rows(&mut self, rows: Rows, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = rows.of(&self.request).len();
+        let mut inputs = std::mem::take(self.inputs_mut(rows));
+        inputs.truncate(wanted);
+        while inputs.len() < wanted {
+            inputs.push(self.row_inputs(rows, window, cx));
+        }
+        for (index, row) in rows.of(&self.request).iter().enumerate() {
+            let pairs = [
+                (&inputs[index].name, &row.name),
+                (&inputs[index].value, &row.value),
+            ];
+            for (input, text) in pairs {
+                if input.read(cx).value().as_ref() != text.as_str() {
+                    let text = text.clone();
+                    input.update(cx, |input, cx| input.set_value(text, window, cx));
+                }
+                self.highlight(input, cx);
+            }
+        }
+        *self.inputs_mut(rows) = inputs;
+    }
+
+    fn inputs(&self, rows: Rows) -> &Vec<RowInputs> {
+        match rows {
+            Rows::Params => &self.params,
+            Rows::Headers => &self.headers,
+        }
+    }
+
+    fn inputs_mut(&mut self, rows: Rows) -> &mut Vec<RowInputs> {
+        match rows {
+            Rows::Params => &mut self.params,
+            Rows::Headers => &mut self.headers,
+        }
+    }
+
+    /// A name and a value input for a new row of `rows`. Typing in them
+    /// edits the row they are at when the text changes.
+    fn row_inputs(&self, rows: Rows, window: &mut Window, cx: &mut Context<Self>) -> RowInputs {
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
+        let value = cx.new(|cx| InputState::new(window, cx).placeholder("Value"));
+        let mut watch = |input: &Entity<InputState>, is_name: bool| {
+            cx.subscribe_in(input, window, move |this, input, event, window, cx| {
+                if !matches!(event, InputEvent::Change) {
+                    return;
+                }
+                let Some(index) = this.inputs(rows).iter().position(|row| {
+                    if is_name {
+                        row.name == *input
+                    } else {
+                        row.value == *input
+                    }
+                }) else {
+                    return;
+                };
+                let text = input.read(cx).value().to_string();
+                let edit = if is_name {
+                    Edit::Name(rows, index, text)
+                } else {
+                    Edit::Value(rows, index, text)
+                };
+                this.edit(edit, window, cx);
+                this.highlight(input, cx);
+            })
+        };
+        let subscriptions = [watch(&name, true), watch(&value, false)];
+        RowInputs {
+            name,
+            value,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Applies a table edit, and shows the URL again when it changed it.
+    fn edit(&mut self, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
+        let structural = match &edit {
+            Edit::Add(rows) | Edit::Remove(rows, _) | Edit::Move { rows, .. } => Some(*rows),
+            _ => None,
+        };
+        // The inputs move with their rows, so the one being typed in keeps
+        // the focus.
+        match &edit {
+            Edit::Move { rows, from, to }
+                if *from < self.inputs(*rows).len() && *to < self.inputs(*rows).len() =>
+            {
+                let inputs = self.inputs_mut(*rows);
+                let row = inputs.remove(*from);
+                inputs.insert(*to, row);
+            }
+            Edit::Remove(rows, index) if *index < self.inputs(*rows).len() => {
+                self.inputs_mut(*rows).remove(*index);
+            }
+            _ => {}
+        }
+        if editor::apply(&mut self.request, edit) {
+            let url = editor_url(&self.request);
+            self.url
+                .update(cx, |input, cx| input.set_value(url, window, cx));
+            self.highlight(&self.url.clone(), cx);
+        }
+        if let Some(rows) = structural {
+            self.sync_rows(rows, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Adds an empty row to `rows` and puts the focus on its name.
+    fn add_row(&mut self, rows: Rows, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit(Edit::Add(rows), window, cx);
+        if let Some(row) = self.inputs(rows).last() {
+            row.name.update(cx, |input, cx| input.focus(window, cx));
+        }
     }
 
     /// Puts the focus on the URL. A restored one has the cursor at its
@@ -236,9 +484,206 @@ impl RequestView {
         self.url.focus_handle(cx)
     }
 
+    /// The URL input, for tests.
+    #[cfg(test)]
+    pub(crate) fn url_input(&self) -> &Entity<InputState> {
+        &self.url
+    }
+
+    /// The name or value input of a row, for tests.
+    #[cfg(test)]
+    pub(crate) fn row_input(
+        &self,
+        rows: Rows,
+        index: usize,
+        name: bool,
+    ) -> Option<Entity<InputState>> {
+        let row = self.inputs(rows).get(index)?;
+        Some(if name {
+            row.name.clone()
+        } else {
+            row.value.clone()
+        })
+    }
+
     /// The method selector's state.
-    pub fn method_select(&self) -> &Entity<SelectState<Vec<&'static str>>> {
+    pub fn method_select(&self) -> &Entity<SelectState<Vec<SharedString>>> {
         &self.method
+    }
+
+    /// The tabs under the URL and the table of the one selected.
+    fn render_sections(&self, cx: &Context<Self>) -> impl IntoElement {
+        let count = |rows: Rows| {
+            rows.of(&self.request)
+                .iter()
+                .filter(|row| !row.name.is_empty() || !row.value.is_empty())
+                .count()
+        };
+        let label = |name: &str, rows: Rows| match count(rows) {
+            0 => name.to_owned(),
+            n => format!("{name} ({n})"),
+        };
+        let tabs = TabBar::new("sections")
+            .underline()
+            .small()
+            .selected_index(match self.section {
+                Rows::Params => 0,
+                Rows::Headers => 1,
+            })
+            .on_click(cx.listener(|this, index: &usize, _, cx| {
+                this.section = if *index == 0 {
+                    Rows::Params
+                } else {
+                    Rows::Headers
+                };
+                cx.notify();
+            }))
+            .child(
+                Tab::new()
+                    .label(label("Params", Rows::Params))
+                    .prefix(div().debug_selector(|| "section-params".into())),
+            )
+            .child(
+                Tab::new()
+                    .label(label("Headers", Rows::Headers))
+                    .prefix(div().debug_selector(|| "section-headers".into())),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(tabs)
+            .child(
+                div()
+                    .id("rows")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .pt_2()
+                    .child(self.render_rows(self.section, cx)),
+            )
+    }
+
+    /// A key / value table: a row per param or header, with its toggle, a
+    /// handle to drag it to another place and a button to delete it.
+    fn render_rows(&self, rows: Rows, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (what, noun) = match rows {
+            Rows::Params => ("param", "params"),
+            Rows::Headers => ("header", "headers"),
+        };
+        let mut table = div().flex().flex_col().gap_1();
+        for (index, (row, inputs)) in rows
+            .of(&self.request)
+            .iter()
+            .zip(self.inputs(rows))
+            .enumerate()
+        {
+            let id = |name: &str| format!("{noun}-{name}-{index}");
+            let dragged = DraggedRow {
+                rows,
+                index,
+                label: if row.name.is_empty() {
+                    format!("New {what}").into()
+                } else {
+                    row.name.clone().into()
+                },
+            };
+            let handle = div()
+                .id(SharedString::from(id("drag")))
+                .debug_selector({
+                    let id = id("drag");
+                    move || id.clone()
+                })
+                .flex_none()
+                .cursor_grab()
+                .text_color(theme.muted_foreground)
+                .child(Icon::new(IconName::EllipsisVertical).small())
+                .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()));
+            let enabled = row.enabled;
+            let toggle = div()
+                .debug_selector({
+                    let id = id("enabled");
+                    move || id.clone()
+                })
+                .flex_none()
+                .child(
+                    Checkbox::new(SharedString::from(id("checkbox")))
+                        .checked(enabled)
+                        .accessibility_label(format!("Send this {what}"))
+                        .on_click(cx.listener(move |this, checked: &bool, window, cx| {
+                            this.edit(Edit::Enabled(rows, index, *checked), window, cx);
+                        })),
+                );
+            let delete = div()
+                .debug_selector({
+                    let id = id("delete");
+                    move || id.clone()
+                })
+                .flex_none()
+                .child(
+                    Button::new(SharedString::from(id("delete-button")))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Close)
+                        .accessibility_label(format!("Delete this {what}"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.edit(Edit::Remove(rows, index), window, cx);
+                        })),
+                );
+            let field = |input: &Entity<InputState>, name: String| {
+                div()
+                    .debug_selector(move || name.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(input).small())
+            };
+            table = table.child(
+                div()
+                    .id(SharedString::from(id("row")))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .border_t_2()
+                    .border_color(gpui_kit::transparent_black())
+                    .when(!enabled, |row| row.opacity(0.6))
+                    .drag_over::<DraggedRow>(move |style, dragged, _, cx| {
+                        if dragged.rows == rows && dragged.index != index {
+                            style.border_color(cx.theme().drag_border)
+                        } else {
+                            style
+                        }
+                    })
+                    .on_drop(cx.listener(move |this, dragged: &DraggedRow, window, cx| {
+                        if dragged.rows == rows {
+                            let edit = Edit::Move {
+                                rows,
+                                from: dragged.index,
+                                to: index,
+                            };
+                            this.edit(edit, window, cx);
+                        }
+                    }))
+                    .child(handle)
+                    .child(toggle)
+                    .child(field(&inputs.name, id("name")))
+                    .child(field(&inputs.value, id("value")))
+                    .child(delete),
+            );
+        }
+        let add = div().debug_selector(move || format!("add-{what}")).child(
+            Button::new(SharedString::from(format!("add-{what}")))
+                .ghost()
+                .small()
+                .icon(IconName::Plus)
+                .label(format!("Add {what}"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.add_row(rows, window, cx);
+                })),
+        );
+        table.child(div().flex().pt_1().child(add))
     }
 
     fn on_send(&mut self, _: &Send, _: &mut Window, cx: &mut Context<Self>) {
@@ -253,7 +698,7 @@ impl RequestView {
     /// cancelled first.
     fn send(&mut self, cx: &mut Context<Self>) {
         let request = SendRequested {
-            method: self.method(cx).into(),
+            method: self.method().to_owned().into(),
             url: self.url.read(cx).value().trim().to_string().into(),
         };
         cx.emit(request.clone());
@@ -332,6 +777,8 @@ impl RequestView {
     pub(crate) fn bench_send(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.url
             .update(cx, |input, cx| input.set_value(url.to_owned(), window, cx));
+        editor::apply(&mut self.request, Edit::Url(url.to_owned()));
+        self.sync_rows(Rows::Params, window, cx);
         self.send(cx);
     }
 
@@ -451,6 +898,20 @@ async fn format_body(this: WeakEntity<RequestView>, body: Arc<Vec<u8>>, cx: &mut
     }
 }
 
+/// The methods the selector offers for a request whose method is `method`:
+/// [`METHODS`], and `method` after them if it is another, and its row.
+fn method_items(method: &str) -> (Vec<SharedString>, IndexPath) {
+    let mut items: Vec<SharedString> = METHODS.iter().map(|m| SharedString::from(*m)).collect();
+    let row = match items.iter().position(|item| item.as_ref() == method) {
+        Some(row) => row,
+        None => {
+            items.push(method.to_owned().into());
+            items.len() - 1
+        }
+    };
+    (items, IndexPath::default().row(row))
+}
+
 /// Dispatches `Send` on the request view's element, so it reaches `on_send`
 /// even when nothing inside the view has focus. Deferred, because the handler
 /// updates the view and the caller may be updating it already.
@@ -515,6 +976,7 @@ impl Render for RequestView {
             .child(div().flex_1().child(Input::new(&self.url)))
             .child(button);
 
+        let sections = self.render_sections(cx);
         let pane = div().flex().flex_col().flex_1().min_h_0().overflow_hidden();
         let response = match &self.viewer {
             Some(viewer) => {
@@ -589,9 +1051,13 @@ impl Render for RequestView {
                 div()
                     .flex_none()
                     .h(ratio)
+                    .flex()
+                    .flex_col()
+                    .gap_2()
                     .overflow_hidden()
                     .p_3()
-                    .child(bar),
+                    .child(bar)
+                    .child(sections),
             )
             .child(response)
             .child(editor_handle(cx).top(ratio))
@@ -691,7 +1157,13 @@ mod tests {
         let (_root, cx) = cx.add_window_view(|window, cx| {
             let request = cx.new(|cx| {
                 let split = cx.new(|_| SplitLayout::new(&State::default()));
-                RequestView::new(client.clone(), split, &Draft::default(), window, cx)
+                RequestView::new(
+                    client.clone(),
+                    split,
+                    Draft::default().to_request(""),
+                    window,
+                    cx,
+                )
             });
             request.update(cx, |request, cx| request.focus_url(window, cx));
             view = Some(request.clone());
@@ -727,8 +1199,10 @@ mod tests {
         let row = METHODS.iter().position(|m| *m == method).unwrap();
         cx.update(|window, cx| {
             let select = view.read(cx).method_select().clone();
+            // As a click in its menu does, which notifies.
             select.update(cx, |select, cx| {
                 select.set_selected_index(Some(IndexPath::default().row(row)), window, cx);
+                cx.notify();
             });
         });
     }

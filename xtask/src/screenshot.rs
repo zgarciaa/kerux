@@ -49,7 +49,7 @@ const SCREENS: [(&str, &[(&str, &str)]); 4] = [
             ("panel", "collection"),
             ("open", "{examples}"),
             ("scroll-tree", ""),
-            ("request", "users/log-in.toml"),
+            ("request", "get-items.toml"),
         ],
     ),
 ];

@@ -24,8 +24,8 @@ when GPUI tests, one per operation, check the files on disk afterwards:
 
 ## Results
 
-Done 2026-12-15, on top of [milestone 4](m04-tree.md)'s branch (not merged
-yet).
+Done 2026-12-15, on top of [milestone 4](m04-tree.md)'s branch (both in
+`main` since).
 
 - **New request or folder**: Mod+N (in the selected folder, or the folder
   of the selected request; a new tab when no collection is open), the

@@ -131,13 +131,24 @@ user's; `state.toml`, Kerux's, without what may be a secret in a URL, Q34), save
 through the GUI's `Store`; `cargo xtask screenshot`; startup on Windows is
 about 15 ms slower and still over budget; WSLg runs (Wayland and X11), its
 memory over budget as before (lavapipe), two title bars on its X11.
-Milestone 4 (collection tree): code on branch `phase2-m04-tree`, results
-not recorded yet. Milestone 5 (editing the tree) done 2026-12-15 on top of
-it: new request / folder (prompt; Mod+N, menus), rename in the row (F2,
+Milestone 4 (collection tree) done 2026-12-15: `kerux_core::view::tree`
+(expand state, selection, flattened rows), a virtualized tree, the last
+collection reopens, `State::recent_collections`, `kerux_storage::Watcher`
+(`notify`, `watch` feature, GUI only; 150 ms debounce) reloads changes on
+disk, `tabs::Linked` flags tabs with edits; bench ops `open`, `reopened`,
+`request`, `scroll-tree`. Milestone 5 (editing the tree) done 2026-12-15 on
+top of it: new request / folder (prompt; Mod+N, menus), rename in the row (F2,
 double click), drag and drop (`Tree::destination`), delete to the OS trash
 (`kerux_storage::OsTrash`, own code, `os-trash` feature; Q21 amended),
 tabs follow (`Linked::moved`), a conflict shows a notice and reloads.
-Next: record milestone 4's results, then Phase 2 milestone 6.
+Milestone 6 (request editor) done 2026-12-16: URL ↔ params per Q35
+(`kerux_core::view::query`), `kerux_core::view::editor` (`Edit`, `apply`,
+`for_saving`, `is_edited`, `Resolvable` for `{{name}}` marks), params and
+headers tables (toggle, add, delete, drag to reorder), Mod+S saves through
+`Commands::save_request` (an unsaved tab asks a name), Mod+L focuses the
+URL; `Linked` keeps the whole request, drafts keep params and headers
+(Q34); golden file `crates/gui/tests/golden/saved-request.toml`.
+Next: Phase 2 milestone 7.
 
 ## Hard rules
 

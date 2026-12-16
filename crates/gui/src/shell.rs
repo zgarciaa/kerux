@@ -23,16 +23,18 @@ use gpui_kit::{
     relative,
 };
 use kerux_core::app::{Draft, FONT_SIZES, Settings, ThemeChoice};
-use kerux_core::model::Item;
+use kerux_core::model::{Item, Request, Variables};
+use kerux_core::vars::Scope;
+use kerux_core::view::editor::{self, Resolvable};
 use kerux_core::view::tabs::{DiskFlag, Linked, Tabs, draft_title};
 use kerux_core::{HttpClient, Storage, Trash};
 
-use crate::collection_view::{CollectionEvent, CollectionView, Edited, Preload};
+use crate::collection_view::{CollectionEvent, CollectionView, Edit, Edited, Preload};
 use crate::split::{DragSidebar, Layout, sidebar_handle};
 use crate::store::{Loaded, SaveFailed, Store};
 use crate::{
-    CloseTab, DarkTheme, LargerText, LightTheme, NewRequest, NewTab, OpenCollection, RequestView,
-    SmallerText, SystemTheme, bench, theme,
+    CloseTab, DarkTheme, FocusUrl, LargerText, LightTheme, NewRequest, NewTab, OpenCollection,
+    RequestView, SaveRequest, SmallerText, SystemTheme, bench, theme,
 };
 
 /// Key context of the window, for key bindings.
@@ -91,23 +93,19 @@ impl Shell {
             .tabs
             .iter()
             .map(|draft| {
-                let mut tab = open_tab(client.clone(), &layout, draft, window, cx);
                 // Links are paths in the last collection.
-                if state.last_collection.is_none() {
-                    tab.linked = None;
-                }
-                tab
+                let linked = draft
+                    .request
+                    .as_deref()
+                    .filter(|_| state.last_collection.is_some())
+                    .map(Linked::restored);
+                let name = linked.as_ref().map_or("", |linked| linked.name.as_str());
+                let request = draft.to_request(name);
+                open_tab(client.clone(), &layout, request, linked, window, cx)
             })
             .collect();
-        let tabs = Tabs::restore(open, state.active_tab).unwrap_or_else(|| {
-            Tabs::new(open_tab(
-                client.clone(),
-                &layout,
-                &Draft::default(),
-                window,
-                cx,
-            ))
-        });
+        let tabs = Tabs::restore(open, state.active_tab)
+            .unwrap_or_else(|| Tabs::new(blank_tab(client.clone(), &layout, window, cx)));
 
         let subscriptions = vec![
             cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
@@ -209,19 +207,85 @@ impl Shell {
                     else {
                         continue;
                     };
-                    let view = tab.view.read(cx);
-                    if linked.is_edited(view.method(cx), &view.url(cx)) {
+                    if linked.is_edited(tab.view.read(cx).request()) {
                         self.tabs.items_mut()[index].linked = None;
                     } else {
                         self.close_tab(index, window, cx);
                     }
                 }
             }
-            Edited::NewRequest { .. } | Edited::Other => {}
+            Edited::NewRequest { .. } | Edited::Saved { .. } | Edited::Other => {}
         }
         self.reload_tabs(window, cx);
-        if let Edited::NewRequest { path } = edited {
-            self.open_request(path, true, window, cx);
+        match edited {
+            Edited::NewRequest {
+                path,
+                from_tab: true,
+            } => self.link_active(path, window, cx),
+            Edited::NewRequest { path, .. } => self.open_request(path, true, window, cx),
+            _ => {}
+        }
+    }
+
+    /// The active tab's request was saved as a new one at `path`: the tab
+    /// shows it from now on.
+    fn link_active(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Item::Request(entry)) = self
+            .collection_view
+            .read(cx)
+            .collection()
+            .and_then(|collection| collection.item(path))
+        else {
+            return;
+        };
+        let index = self.tabs.active_index();
+        let tab = &mut self.tabs.items_mut()[index];
+        if tab.linked.is_some() {
+            return;
+        }
+        let linked = Linked::new(path, entry);
+        let request = entry.request.clone();
+        tab.linked = Some(linked);
+        let view = tab.view.clone();
+        view.update(cx, |view, cx| view.set_request(request, window, cx));
+        self.update_resolvables(cx);
+        self.changed(cx);
+    }
+
+    /// Mod+S: saves the active tab's request to its file. An unsaved tab is
+    /// saved as a new request of the collection, after asking its name.
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.tabs.active();
+        let request = editor::for_saving(tab.view.read(cx).request().clone());
+        let open = self.collection_view.read(cx).folder().map(str::to_owned);
+        match &tab.linked {
+            Some(linked) => {
+                if open.is_none() || open != self.links_folder || linked.saved().is_none() {
+                    return;
+                }
+                if !linked.is_edited(&request) {
+                    return;
+                }
+                let edit = Edit::Save {
+                    path: linked.path.clone(),
+                    // The tree renames requests; the tab may not know yet.
+                    request: Box::new(Request {
+                        name: linked.name.clone(),
+                        ..request
+                    }),
+                };
+                self.collection_view
+                    .update(cx, |view, cx| view.edit(edit, cx));
+            }
+            None => {
+                let asked = self
+                    .collection_view
+                    .update(cx, |view, cx| view.save_new(request, window, cx));
+                if !asked {
+                    self.notice = Some("Open a collection to save this request in it.".into());
+                    cx.notify();
+                }
+            }
         }
     }
 
@@ -241,8 +305,7 @@ impl Shell {
         for index in (0..self.tabs.items().len()).rev() {
             let tab = &self.tabs.items()[index];
             let Some(linked) = &tab.linked else { continue };
-            let view = tab.view.read(cx);
-            if linked.is_edited(view.method(cx), &view.url(cx)) {
+            if linked.is_edited(tab.view.read(cx).request()) {
                 self.tabs.items_mut()[index].linked = None;
             } else {
                 self.close_tab(index, window, cx);
@@ -259,16 +322,46 @@ impl Shell {
                 let Some(linked) = &mut tab.linked else {
                     continue;
                 };
-                let view = tab.view.read(cx);
-                if let Some(request) = linked.reload(collection, view.method(cx), &view.url(cx)) {
+                if let Some(request) = linked.reload(collection, tab.view.read(cx).request()) {
                     replace.push((tab.view.clone(), request));
                 }
             }
         }
-        for (view, (method, url)) in replace {
-            view.update(cx, |view, cx| view.set_request(&method, &url, window, cx));
+        for (view, request) in replace {
+            view.update(cx, |view, cx| view.set_request(request, window, cx));
         }
+        self.update_resolvables(cx);
         self.changed(cx);
+    }
+
+    /// Tells each tab which variables resolve where its request is: in its
+    /// folders for a linked tab, at the collection's top level for the
+    /// others. No environment can be chosen yet (milestone 9): what only an
+    /// environment defines does not resolve.
+    fn update_resolvables(&mut self, cx: &mut Context<Self>) {
+        let cli = Variables::default();
+        let mut updates = Vec::new();
+        {
+            let collection =
+                self.collection_view.read(cx).collection().filter(|_| {
+                    self.collection_view.read(cx).folder() == self.links_folder.as_deref()
+                });
+            let scope = collection.and_then(|collection| Scope::new(collection, None, &cli).ok());
+            let top = Arc::new(scope.as_ref().map(Resolvable::new).unwrap_or_default());
+            for tab in self.tabs.items() {
+                let resolvable = match (&scope, &tab.linked) {
+                    (Some(scope), Some(linked)) => scope
+                        .for_request(&linked.path)
+                        .map(|(scope, _)| Arc::new(Resolvable::new(&scope)))
+                        .unwrap_or_else(|| top.clone()),
+                    _ => top.clone(),
+                };
+                updates.push((tab.view.clone(), resolvable));
+            }
+        }
+        for (view, resolvable) in updates {
+            view.update(cx, |view, cx| view.set_resolvable(resolvable, cx));
+        }
     }
 
     /// Shows the request at `path` of the collection: in its tab if it has
@@ -299,14 +392,15 @@ impl Shell {
                 return;
             };
             let linked = Linked::new(path, entry);
-            let (method, url) = linked.editor();
-            let draft = Draft {
-                method: method.to_owned(),
-                url: url.to_owned(),
-                request: None,
-            };
-            let mut tab = open_tab(self.client.clone(), &self.layout, &draft, window, cx);
-            tab.linked = Some(linked);
+            let request = entry.request.clone();
+            let tab = open_tab(
+                self.client.clone(),
+                &self.layout,
+                request,
+                Some(linked),
+                window,
+                cx,
+            );
             let active = self.tabs.active();
             let blank = active.linked.is_none() && active.view.read(cx).url(cx).is_empty();
             if blank {
@@ -318,6 +412,7 @@ impl Shell {
                 self.tabs.open(tab);
             }
         }
+        self.update_resolvables(cx);
         self.switched(window, cx);
         if !focus && let Some(focused) = focused {
             window.focus(&focused, cx);
@@ -338,7 +433,7 @@ impl Shell {
             .iter()
             .map(|tab| Draft {
                 request: tab.linked.as_ref().map(|linked| linked.path.clone()),
-                ..tab.view.read(cx).draft(cx)
+                ..tab.view.read(cx).draft()
             })
             .collect();
         let active = self.tabs.active_index();
@@ -368,14 +463,9 @@ impl Shell {
     }
 
     pub(crate) fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let tab = open_tab(
-            self.client.clone(),
-            &self.layout,
-            &Draft::default(),
-            window,
-            cx,
-        );
+        let tab = blank_tab(self.client.clone(), &self.layout, window, cx);
         self.tabs.open(tab);
+        self.update_resolvables(cx);
         self.switched(window, cx);
     }
 
@@ -392,15 +482,7 @@ impl Shell {
 
     /// Closes a tab. Its request in flight is cancelled with it.
     fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let blank = || {
-            open_tab(
-                self.client.clone(),
-                &self.layout,
-                &Draft::default(),
-                window,
-                cx,
-            )
-        };
+        let blank = || blank_tab(self.client.clone(), &self.layout, window, cx);
         if let Some(closed) = self.tabs.close(index, blank) {
             closed.view.update(cx, |view, cx| view.cancel(cx));
             self.switched(window, cx);
@@ -546,16 +628,16 @@ impl Shell {
 
     fn render_tab(&self, index: usize, cx: &Context<Self>) -> Tab {
         let tab = &self.tabs.items()[index];
-        let draft = tab.view.read(cx).draft(cx);
+        let draft = tab.view.read(cx).draft();
         let title = match (&tab.linked, draft_title(&draft.url)) {
             (Some(linked), _) => linked.name.clone(),
             (None, title) if title.is_empty() => "New request".to_owned(),
             (None, title) => title,
         };
-        let edited = tab.linked.as_ref().is_some_and(|linked| {
-            let view = tab.view.read(cx);
-            linked.is_edited(view.method(cx), &view.url(cx))
-        });
+        let edited = tab
+            .linked
+            .as_ref()
+            .is_some_and(|linked| linked.is_edited(tab.view.read(cx).request()));
         let flag = tab.linked.as_ref().and_then(Linked::flag).map(|flag| {
             let why: SharedString = match flag {
                 DiskFlag::Changed => "The file changed on disk; your edits are kept.".into(),
@@ -637,20 +719,32 @@ impl Shell {
     }
 }
 
-/// A tab with `draft` in it.
+/// A tab that shows `request`, linked to its file or not.
 fn open_tab(
     client: Arc<dyn HttpClient>,
     layout: &Entity<Layout>,
-    draft: &Draft,
+    request: Request,
+    linked: Option<Linked>,
     window: &mut Window,
     cx: &mut Context<Shell>,
 ) -> OpenTab {
-    let view = cx.new(|cx| RequestView::new(client, layout.clone(), draft, window, cx));
+    let view = cx.new(|cx| RequestView::new(client, layout.clone(), request, window, cx));
     OpenTab {
         _changed: cx.observe(&view, |this, _, cx| this.changed(cx)),
-        linked: draft.request.as_deref().map(Linked::restored),
+        linked,
         view,
     }
+}
+
+/// A tab with an empty request, in no collection.
+fn blank_tab(
+    client: Arc<dyn HttpClient>,
+    layout: &Entity<Layout>,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> OpenTab {
+    let request = Draft::default().to_request("");
+    open_tab(client, layout, request, None, window, cx)
 }
 
 impl Focusable for Shell {
@@ -695,6 +789,12 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
             .on_action(cx.listener(|this, _: &NewRequest, window, cx| {
                 this.new_request(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SaveRequest, window, cx| {
+                this.save(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusUrl, window, cx| {
+                this.focus_active(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenCollection, _, cx| {
                 this.collection_view
@@ -754,8 +854,10 @@ mod tests {
     use kerux_core::{PreparedRequest, RequestHandle};
     use kerux_storage::{AppFiles, FolderStorage};
 
+    use gpui_kit::component::input::InputState;
+
     use super::*;
-    use crate::keymap;
+    use crate::{METHODS, keymap};
 
     /// The shell's tests send nothing.
     struct NoClient;
@@ -934,6 +1036,21 @@ mod tests {
         panic!("not done within 5 s");
     }
 
+    /// Types `method` and `url` in a tab, as the user would.
+    fn edit_request(
+        view: &mut RequestView,
+        method: &str,
+        url: &str,
+        window: &mut Window,
+        cx: &mut Context<RequestView>,
+    ) {
+        let mut request = view.request().clone();
+        let method = kerux_core::model::Method::try_from(method.to_owned()).unwrap();
+        editor::apply(&mut request, editor::Edit::Method(method));
+        editor::apply(&mut request, editor::Edit::Url(url.to_owned()));
+        view.set_request(request, window, cx);
+    }
+
     /// Lets the delayed save run.
     fn wait_for_save(cx: &mut VisualTestContext) {
         cx.executor()
@@ -1087,7 +1204,7 @@ mod tests {
         // The blank tab takes the first request; the next gets a tab.
         click("tree-users/log-in.toml", cx);
         assert_eq!(tabs(&shell, cx), (vec!["https://a.test/login".into()], 0));
-        let method = cx.update(|_, cx| shell.read(cx).active().read(cx).method(cx));
+        let method = cx.update(|_, cx| shell.read(cx).active().read(cx).method().to_owned());
         assert_eq!(method, "POST");
         click("tree-get.toml", cx);
         click("tree-users/log-in.toml", cx);
@@ -1174,7 +1291,7 @@ mod tests {
         cx.update(|window, cx| {
             let view = shell.read(cx).active().clone();
             view.update(cx, |view, cx| {
-                view.set_request("POST", "https://a.test/login?mine", window, cx);
+                edit_request(view, "POST", "https://a.test/login?mine", window, cx);
             });
         });
 
@@ -1201,7 +1318,13 @@ mod tests {
             tabs(&shell, cx).0,
             ["https://a.test/v2/items", "https://a.test/login?mine"]
         );
-        let method = cx.update(|_, cx| shell.read(cx).tabs.items()[0].view.read(cx).method(cx));
+        let method = cx.update(|_, cx| {
+            shell.read(cx).tabs.items()[0]
+                .view
+                .read(cx)
+                .method()
+                .to_owned()
+        });
         assert_eq!(method, "PUT");
         assert_eq!(
             tab_marks(&shell, cx),
@@ -1420,7 +1543,7 @@ mod tests {
         cx.update(|window, cx| {
             let view = shell.read(cx).active().clone();
             view.update(cx, |view, cx| {
-                view.set_request("POST", "https://a.test/login?mine", window, cx);
+                edit_request(view, "POST", "https://a.test/login?mine", window, cx);
             });
         });
         double_click("tree-users", cx);
@@ -1502,7 +1625,7 @@ mod tests {
         cx.update(|window, cx| {
             let view = shell.read(cx).active().clone();
             view.update(cx, |view, cx| {
-                view.set_request("POST", "https://a.test/login?mine", window, cx);
+                edit_request(view, "POST", "https://a.test/login?mine", window, cx);
             });
         });
 
@@ -1580,5 +1703,321 @@ mod tests {
         assert_eq!(cx.update(|_, cx| shell.read(cx).panel), Panel::History);
         click("panel-collection", cx);
         assert_eq!(cx.update(|_, cx| shell.read(cx).panel), Panel::Collection);
+    }
+
+    /// The request in the active tab.
+    fn active_request(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Request {
+        cx.update(|_, cx| shell.read(cx).active().read(cx).request().clone())
+    }
+
+    /// The active tab's URL as the editor shows it.
+    fn active_url(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> String {
+        let (urls, active) = tabs(shell, cx);
+        urls[active].clone()
+    }
+
+    /// Puts the focus on the active tab's URL, with the cursor at its end.
+    fn focus_url(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            let view = shell.read(cx).active().clone();
+            view.update(cx, |view, cx| view.focus_url(window, cx));
+        });
+        cx.run_until_parked();
+    }
+
+    /// Clicks the input at `selector` and types `text` at the end of it.
+    fn type_in(selector: &str, text: &str, cx: &mut VisualTestContext) {
+        click(selector, cx);
+        cx.simulate_keystrokes("end");
+        cx.simulate_input(text);
+        cx.run_until_parked();
+    }
+
+    /// Drags the element at `from` onto the one at `to`.
+    fn drag_onto(from: &str, to: &str, cx: &mut VisualTestContext) {
+        let (start, end) = (center(from, cx), center(to, cx));
+        let none = Modifiers::default();
+        cx.simulate_mouse_down(start, MouseButton::Left, none);
+        cx.simulate_mouse_move(start + point(px(0.), px(4.)), MouseButton::Left, none);
+        cx.simulate_mouse_move(end, MouseButton::Left, none);
+        cx.simulate_mouse_up(end, MouseButton::Left, none);
+        cx.run_until_parked();
+    }
+
+    fn rows(request: &Request, which: editor::Rows) -> Vec<(String, String, bool)> {
+        which
+            .of(request)
+            .iter()
+            .map(|row| (row.name.clone(), row.value.clone(), row.enabled))
+            .collect()
+    }
+
+    fn row(name: &str, value: &str, enabled: bool) -> (String, String, bool) {
+        (name.into(), value.into(), enabled)
+    }
+
+    #[gpui_kit::test]
+    fn params_and_the_url_follow_each_other(cx: &mut TestAppContext) {
+        let api = collection_dir("params");
+        let (shell, cx) = open(&scratch("params"), cx);
+        open_collection(&shell, &api, cx);
+        click("tree-get.toml", cx);
+        focus_url(&shell, cx);
+        use editor::Rows::{Headers, Params};
+
+        // The URL fills the table, decoded: `+` is a space.
+        cx.simulate_input("?q=a+b&page=2");
+        let request = active_request(&shell, cx);
+        assert_eq!(request.url, "https://a.test/items");
+        assert_eq!(
+            rows(&request, Params),
+            [row("q", "a b", true), row("page", "2", true)]
+        );
+        assert!(bounds("params-name-1", cx).is_some());
+
+        // The table writes the URL.
+        type_in("params-value-1", "0", cx);
+        assert_eq!(active_url(&shell, cx), "https://a.test/items?q=a b&page=20");
+        click("params-enabled-0", cx);
+        assert_eq!(active_url(&shell, cx), "https://a.test/items?page=20");
+        assert!(!rows(&active_request(&shell, cx), Params)[0].2);
+        // A new row has the focus on its name.
+        click("add-param", cx);
+        cx.simulate_input("x&y");
+        assert_eq!(active_url(&shell, cx), "https://a.test/items?page=20&x%26y");
+        click("params-delete-1", cx);
+        assert_eq!(active_url(&shell, cx), "https://a.test/items?x%26y");
+        assert_eq!(
+            rows(&active_request(&shell, cx), Params),
+            [row("q", "a b", false), row("x&y", "", true)]
+        );
+        // Drag and drop reorders.
+        click("params-enabled-0", cx);
+        assert_eq!(active_url(&shell, cx), "https://a.test/items?q=a b&x%26y");
+        drag_onto("params-drag-1", "params-drag-0", cx);
+        assert_eq!(active_url(&shell, cx), "https://a.test/items?x%26y&q=a b");
+        assert_eq!(
+            rows(&active_request(&shell, cx), Params),
+            [row("x&y", "", true), row("q", "a b", true)]
+        );
+        // Typing in the URL keeps the disabled rows where they are.
+        click("params-enabled-0", cx);
+        focus_url(&shell, cx);
+        cx.simulate_input("&n=1");
+        assert_eq!(
+            rows(&active_request(&shell, cx), Params),
+            [
+                row("x&y", "", false),
+                row("q", "a b", true),
+                row("n", "1", true)
+            ]
+        );
+
+        // Mod+L goes back to the URL from anywhere in the tab.
+        click("params-name-0", cx);
+        cx.simulate_keystrokes(keymap::FOCUS_URL);
+        let focused = cx.update(|window, cx| {
+            let url = shell.read(cx).active().read(cx).url_focus(cx);
+            url.is_focused(window)
+        });
+        assert!(focused);
+
+        // Headers do not touch the URL.
+        click("section-headers", cx);
+        assert!(bounds("params-name-0", cx).is_none());
+        click("add-header", cx);
+        cx.simulate_input("Accept");
+        type_in("headers-value-0", "*/*", cx);
+        let request = active_request(&shell, cx);
+        assert_eq!(rows(&request, Headers), [row("Accept", "*/*", true)]);
+        assert_eq!(active_url(&shell, cx), "https://a.test/items?q=a b&n=1");
+        assert_eq!(tab_marks(&shell, cx)[0], ("Get items".into(), true, false));
+    }
+
+    /// The variables marked in an input, as text, with whether they resolve.
+    /// A mark in a color the current theme does not give is a failure.
+    fn marks(input: &Entity<InputState>, cx: &mut VisualTestContext) -> Vec<(String, bool)> {
+        cx.update(|_, cx| {
+            let input = input.read(cx);
+            let text = input.value();
+            let (cyan, red) = (cx.theme().cyan, cx.theme().red);
+            input
+                .decorations()
+                .iter()
+                .map(|mark| {
+                    let style = &mark.style;
+                    let resolved = match style.color {
+                        Some(color) if color == cyan && style.underline.is_none() => true,
+                        Some(color) if color == red && style.underline.is_some() => false,
+                        color => panic!("{color:?} is not a mark of this theme"),
+                    };
+                    (text[mark.range.clone()].to_owned(), resolved)
+                })
+                .collect()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn variables_are_marked_where_they_do_not_resolve(cx: &mut TestAppContext) {
+        let api = collection_dir("variables");
+        write(
+            &api,
+            "collection.toml",
+            "version = 1\nid = \"0b6f6a3e-5d2c-4f1e-9a7b-3c8d2e1f4a50\"\nname = \"Demo\"\n\
+             [variables]\nbase = \"https://a.test\"\ntoken = { secret = true }\n",
+        );
+        write(
+            &api,
+            "users/folder.toml",
+            "name = \"Users\"\n[variables]\nuser = \"ana\"\n",
+        );
+        write(
+            &api,
+            "users/log-in.toml",
+            "name = \"Log in\"\nmethod = \"POST\"\nurl = \"{{base}}/{{user}}/{{nope}}\"\n\
+             headers = [{ name = \"Authorization\", value = \"Bearer {{token}}\" }]\n",
+        );
+        let (shell, cx) = open(&scratch("variables"), cx);
+        open_collection(&shell, &api, cx);
+        click("tree-users", cx);
+        click("tree-users/log-in.toml", cx);
+        let url = cx.update(|_, cx| shell.read(cx).active().read(cx).url_input().clone());
+        assert_eq!(
+            marks(&url, cx),
+            [
+                ("{{base}}".into(), true),
+                ("{{user}}".into(), true),
+                ("{{nope}}".into(), false)
+            ]
+        );
+        let header = cx.update(|_, cx| {
+            shell
+                .read(cx)
+                .active()
+                .read(cx)
+                .row_input(editor::Rows::Headers, 0, false)
+        });
+        // A secret resolves: whether the keychain has it is known on Send.
+        let header = header.unwrap();
+        assert_eq!(marks(&header, cx), [("{{token}}".into(), true)]);
+
+        // The marks take the colors of a new theme.
+        for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+            cx.update(|_, cx| {
+                let settings = Settings {
+                    theme,
+                    ..Settings::default()
+                };
+                crate::theme::apply(&settings, gpui_kit::WindowAppearance::Light, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(marks(&url, cx)[2], ("{{nope}}".into(), false));
+            assert_eq!(marks(&header, cx), [("{{token}}".into(), true)]);
+        }
+
+        // In a tab of no request, only the collection's variables resolve,
+        // and the marks follow the typing.
+        click("new-tab", cx);
+        cx.simulate_input("{{base}}/{{user}}");
+        let url = cx.update(|_, cx| shell.read(cx).active().read(cx).url_input().clone());
+        assert_eq!(
+            marks(&url, cx),
+            [("{{base}}".into(), true), ("{{user}}".into(), false)]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_save_key_writes_the_request_to_its_file(cx: &mut TestAppContext) {
+        let api = collection_dir("save");
+        let (shell, cx) = open(&scratch("save"), cx);
+        open_collection(&shell, &api, cx);
+        cx.executor().allow_parking();
+        click("tree-get.toml", cx);
+        focus_url(&shell, cx);
+        cx.update(|window, cx| {
+            let select = shell.read(cx).active().read(cx).method_select().clone();
+            select.update(cx, |select, cx| {
+                let put = METHODS.iter().position(|m| *m == "PUT").unwrap();
+                let row = gpui_kit::component::IndexPath::default().row(put);
+                select.set_selected_index(Some(row), window, cx);
+                cx.notify();
+            });
+        });
+        cx.simulate_input("?q=José+Pérez&tag=a%26b&flag");
+        click("params-enabled-1", cx);
+        click("add-param", cx);
+        click("section-headers", cx);
+        click("add-header", cx);
+        cx.simulate_input("Accept");
+        type_in("headers-value-0", "application/json", cx);
+        click("add-header", cx);
+        cx.simulate_input("X-Trace");
+        type_in("headers-value-1", "{{trace}}", cx);
+        click("headers-enabled-1", cx);
+        assert_eq!(tab_marks(&shell, cx), [("Get items".into(), true, false)]);
+
+        cx.simulate_keystrokes(keymap::SAVE);
+        let golden = include_str!("../tests/golden/saved-request.toml");
+        let file = api.join("get.toml");
+        wait_until(cx, |_| std::fs::read_to_string(&file).unwrap() == golden);
+        // Saved: nothing to save, and the file loads as the tab shows it.
+        wait_until(cx, |cx| !tab_marks(&shell, cx)[0].1);
+        let loaded = cx.update(|_, cx| {
+            let view = shell.read(cx).collection_view.read(cx);
+            view.collection()
+                .unwrap()
+                .request("get.toml")
+                .unwrap()
+                .clone()
+        });
+        assert_eq!(loaded, editor::for_saving(active_request(&shell, cx)));
+        // The empty param row is not in the file, and the tab shows the file.
+        assert_eq!(active_request(&shell, cx).query.len(), 3);
+        // Saving again writes nothing.
+        let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+        cx.simulate_keystrokes(keymap::SAVE);
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().modified().unwrap(),
+            modified
+        );
+    }
+
+    #[gpui_kit::test]
+    fn an_unsaved_tab_is_saved_into_the_collection(cx: &mut TestAppContext) {
+        let api = collection_dir("save-new");
+        let (shell, cx) = open(&scratch("save-new"), cx);
+        // No collection: nothing to save in.
+        cx.simulate_input("https://a.test/search?q=1");
+        cx.simulate_keystrokes(keymap::SAVE);
+        assert!(bounds("notice", cx).is_some());
+
+        open_collection(&shell, &api, cx);
+        cx.executor().allow_parking();
+        focus_url(&shell, cx);
+        cx.simulate_keystrokes(keymap::SAVE);
+        assert!(bounds("name-input", cx).is_some());
+        cx.simulate_input("Search");
+        click("create-new", cx);
+        let file = api.join("search.toml");
+        wait_until(cx, |_| file.exists());
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "name = \"Search\"\nmethod = \"GET\"\nurl = \"https://a.test/search\"\n\
+             query = [\n  { name = \"q\", value = \"1\" },\n]\n"
+        );
+        // The tab shows the new request.
+        wait_until(cx, |cx| tab_marks(&shell, cx)[0].0 == "Search");
+        assert_eq!(tab_marks(&shell, cx), [("Search".into(), false, false)]);
+        let path = cx.update(|_, cx| {
+            shell
+                .read(cx)
+                .tabs
+                .active()
+                .linked
+                .as_ref()
+                .map(|l| l.path.clone())
+        });
+        assert_eq!(path.as_deref(), Some("search.toml"));
     }
 }
