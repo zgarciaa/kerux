@@ -2,5 +2,6 @@
 //! without a UI and shared with any other front end.
 
 pub mod json;
+pub mod query;
 pub mod tabs;
 pub mod tree;
