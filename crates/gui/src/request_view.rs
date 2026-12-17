@@ -1,16 +1,20 @@
 //! The request view, the content of a tab: the request editor (method, URL,
-//! Send / Cancel, the params and headers) over the response pane.
+//! Send / Cancel, the params, headers and body) over the response pane.
 //!
 //! The editor holds the whole request and edits it through
 //! `kerux_core::view::editor`: typing in the URL fills the params table, and
 //! editing the table writes the URL again. `{{variables}}` are marked in
-//! every input, those that do not resolve in red.
+//! every input, those that do not resolve in red. The Body section is in
+//! [`body`].
 //!
 //! Send hands the request to the `HttpClient` (the engine thread in the app)
 //! and awaits its handle in a foreground task, so the UI thread never waits
 //! on the network. Cancel aborts it. The body is indexed on the background
 //! executor and shown in the response viewer.
 
+mod body;
+
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -128,6 +132,18 @@ struct InFlight {
     _task: Task<()>,
 }
 
+/// The section shown under the URL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Section {
+    Params,
+    Headers,
+    Body,
+}
+
+impl Section {
+    const ALL: [Section; 3] = [Section::Params, Section::Headers, Section::Body];
+}
+
 /// The inputs of one row of a key / value table.
 struct RowInputs {
     name: Entity<InputState>,
@@ -163,15 +179,19 @@ impl Render for DraggedRow {
 /// and the response pane.
 pub struct RequestView {
     focus_handle: FocusHandle,
-    /// What the editor shows, whole: what it does not edit yet (body, auth)
-    /// comes from the file and goes back to it.
+    /// What the editor shows, whole: what it does not edit yet (auth,
+    /// asserts) comes from the file and goes back to it.
     request: Request,
     method: Entity<SelectState<Vec<SharedString>>>,
     url: Entity<InputState>,
-    /// The table shown under the URL.
-    section: Rows,
+    section: Section,
     params: Vec<RowInputs>,
     headers: Vec<RowInputs>,
+    /// The fields of a form body.
+    form: Vec<RowInputs>,
+    /// The parts of a multipart body.
+    parts: Vec<RowInputs>,
+    body: body::BodyEditor,
     /// The variables that resolve where the request is, for highlighting.
     resolvable: Arc<Resolvable>,
     client: Arc<dyn HttpClient>,
@@ -229,14 +249,22 @@ impl RequestView {
         // The marks hold the theme's colors: a new theme marks again.
         let on_theme = cx.observe_global::<Theme>(|this, cx| this.highlight_all(cx));
 
+        let body = body::BodyEditor::new(
+            kerux_core::view::body::Kind::of(request.body.as_ref()),
+            window,
+            cx,
+        );
         let mut this = Self {
             focus_handle: cx.focus_handle(),
             request,
             method,
             url,
-            section: Rows::Params,
+            section: Section::Params,
             params: Vec::new(),
             headers: Vec::new(),
+            form: Vec::new(),
+            parts: Vec::new(),
+            body,
             resolvable: Arc::default(),
             client,
             split,
@@ -247,6 +275,7 @@ impl RequestView {
         };
         this.sync_rows(Rows::Params, window, cx);
         this.sync_rows(Rows::Headers, window, cx);
+        this.sync_body(window, cx);
         this
     }
 
@@ -276,7 +305,7 @@ impl RequestView {
     }
 
     /// Shows `request` instead of what the editor had: the file it shows
-    /// was read again.
+    /// was read again, or saved. The bodies kept for the other kinds go.
     pub(crate) fn set_request(
         &mut self,
         request: Request,
@@ -295,6 +324,8 @@ impl RequestView {
         self.highlight(&self.url.clone(), cx);
         self.sync_rows(Rows::Params, window, cx);
         self.sync_rows(Rows::Headers, window, cx);
+        self.body.forget_kept();
+        self.sync_body(window, cx);
         cx.notify();
     }
 
@@ -308,10 +339,22 @@ impl RequestView {
         self.highlight_all(cx);
     }
 
+    /// The collection folder, which picked files are written relative to;
+    /// `None` without a collection.
+    pub(crate) fn set_root(&mut self, root: Option<PathBuf>) {
+        self.body.set_root(root);
+    }
+
     /// Marks the variables in every input again.
     fn highlight_all(&mut self, cx: &mut Context<Self>) {
-        let mut inputs = vec![self.url.clone()];
-        for row in self.params.iter().chain(&self.headers) {
+        let mut inputs = vec![self.url.clone(), self.body.path_input().clone()];
+        for row in self
+            .params
+            .iter()
+            .chain(&self.headers)
+            .chain(&self.form)
+            .chain(&self.parts)
+        {
             inputs.push(row.name.clone());
             inputs.push(row.value.clone());
         }
@@ -354,20 +397,20 @@ impl RequestView {
     /// The inputs of a table follow its rows: one pair per row, each showing
     /// its row's name and value.
     fn sync_rows(&mut self, rows: Rows, window: &mut Window, cx: &mut Context<Self>) {
-        let wanted = rows.of(&self.request).len();
+        let cells: Vec<(String, String)> = rows
+            .cells(&self.request)
+            .iter()
+            .map(|cells| (cells.name.to_owned(), cells.value.to_owned()))
+            .collect();
         let mut inputs = std::mem::take(self.inputs_mut(rows));
-        inputs.truncate(wanted);
-        while inputs.len() < wanted {
+        inputs.truncate(cells.len());
+        while inputs.len() < cells.len() {
             inputs.push(self.row_inputs(rows, window, cx));
         }
-        for (index, row) in rows.of(&self.request).iter().enumerate() {
-            let pairs = [
-                (&inputs[index].name, &row.name),
-                (&inputs[index].value, &row.value),
-            ];
+        for (index, (name, value)) in cells.into_iter().enumerate() {
+            let pairs = [(&inputs[index].name, name), (&inputs[index].value, value)];
             for (input, text) in pairs {
                 if input.read(cx).value().as_ref() != text.as_str() {
-                    let text = text.clone();
                     input.update(cx, |input, cx| input.set_value(text, window, cx));
                 }
                 self.highlight(input, cx);
@@ -380,6 +423,8 @@ impl RequestView {
         match rows {
             Rows::Params => &self.params,
             Rows::Headers => &self.headers,
+            Rows::Form => &self.form,
+            Rows::Parts => &self.parts,
         }
     }
 
@@ -387,6 +432,8 @@ impl RequestView {
         match rows {
             Rows::Params => &mut self.params,
             Rows::Headers => &mut self.headers,
+            Rows::Form => &mut self.form,
+            Rows::Parts => &mut self.parts,
         }
     }
 
@@ -394,7 +441,12 @@ impl RequestView {
     /// edits the row they are at when the text changes.
     fn row_inputs(&self, rows: Rows, window: &mut Window, cx: &mut Context<Self>) -> RowInputs {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
-        let value = cx.new(|cx| InputState::new(window, cx).placeholder("Value"));
+        let placeholder = if rows == Rows::Parts {
+            "Value, or the file's path"
+        } else {
+            "Value"
+        };
+        let value = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let mut watch = |input: &Entity<InputState>, is_name: bool| {
             cx.subscribe_in(input, window, move |this, input, event, window, cx| {
                 if !matches!(event, InputEvent::Change) {
@@ -506,36 +558,40 @@ impl RequestView {
         })
     }
 
+    /// Shows `section` under the URL.
+    pub(crate) fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.section = section;
+        cx.notify();
+    }
+
     /// The method selector's state.
     pub fn method_select(&self) -> &Entity<SelectState<Vec<SharedString>>> {
         &self.method
     }
 
-    /// The tabs under the URL and the table of the one selected.
+    /// The tabs under the URL and the section of the one selected.
     fn render_sections(&self, cx: &Context<Self>) -> impl IntoElement {
-        let count = |rows: Rows| {
-            rows.of(&self.request)
-                .iter()
-                .filter(|row| !row.name.is_empty() || !row.value.is_empty())
-                .count()
-        };
-        let label = |name: &str, rows: Rows| match count(rows) {
+        let label = |name: &str, rows: Rows| match rows.filled(&self.request) {
             0 => name.to_owned(),
             n => format!("{name} ({n})"),
+        };
+        let kind = self.body_kind();
+        let body = if kind == kerux_core::view::body::Kind::None {
+            "Body".to_owned()
+        } else {
+            format!("Body ({})", kind.label())
         };
         let tabs = TabBar::new("sections")
             .underline()
             .small()
-            .selected_index(match self.section {
-                Rows::Params => 0,
-                Rows::Headers => 1,
-            })
+            .selected_index(
+                Section::ALL
+                    .iter()
+                    .position(|section| *section == self.section)
+                    .unwrap_or(0),
+            )
             .on_click(cx.listener(|this, index: &usize, _, cx| {
-                this.section = if *index == 0 {
-                    Rows::Params
-                } else {
-                    Rows::Headers
-                };
+                this.section = Section::ALL[*index];
                 cx.notify();
             }))
             .child(
@@ -547,36 +603,55 @@ impl RequestView {
                 Tab::new()
                     .label(label("Headers", Rows::Headers))
                     .prefix(div().debug_selector(|| "section-headers".into())),
+            )
+            .child(
+                Tab::new()
+                    .label(body)
+                    .prefix(div().debug_selector(|| "section-body".into())),
             );
+        let section = match self.section {
+            Section::Params | Section::Headers => div()
+                .id("rows")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .pt_2()
+                .child(self.render_rows(
+                    if self.section == Section::Params {
+                        Rows::Params
+                    } else {
+                        Rows::Headers
+                    },
+                    cx,
+                ))
+                .into_any_element(),
+            Section::Body => self.render_body(cx).into_any_element(),
+        };
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .child(tabs)
-            .child(
-                div()
-                    .id("rows")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .pt_2()
-                    .child(self.render_rows(self.section, cx)),
-            )
+            .child(section)
     }
 
-    /// A key / value table: a row per param or header, with its toggle, a
-    /// handle to drag it to another place and a button to delete it.
+    /// A key / value table: a row per param, header, form field or part,
+    /// with its toggle, a handle to drag it to another place and a button to
+    /// delete it. A part also says whether it sends text or a file, and a
+    /// file part has a button to choose it.
     fn render_rows(&self, rows: Rows, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (what, noun) = match rows {
             Rows::Params => ("param", "params"),
             Rows::Headers => ("header", "headers"),
+            Rows::Form => ("field", "fields"),
+            Rows::Parts => ("part", "parts"),
         };
         let mut table = div().flex().flex_col().gap_1();
         for (index, (row, inputs)) in rows
-            .of(&self.request)
-            .iter()
+            .cells(&self.request)
+            .into_iter()
             .zip(self.inputs(rows))
             .enumerate()
         {
@@ -587,7 +662,7 @@ impl RequestView {
                 label: if row.name.is_empty() {
                     format!("New {what}").into()
                 } else {
-                    row.name.clone().into()
+                    row.name.to_owned().into()
                 },
             };
             let handle = div()
@@ -639,6 +714,57 @@ impl RequestView {
                     .min_w_0()
                     .child(Input::new(input).small())
             };
+            let file = row.file;
+            // A part: text or file, and the file's picker.
+            let part = (rows == Rows::Parts).then(|| {
+                let value = inputs.value.clone();
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .debug_selector({
+                                let id = id("kind");
+                                move || id.clone()
+                            })
+                            .child(
+                                Button::new(SharedString::from(id("kind-button")))
+                                    .ghost()
+                                    .xsmall()
+                                    .label(if file { "File" } else { "Text" })
+                                    .accessibility_label(if file {
+                                        "Sends a file: send text instead"
+                                    } else {
+                                        "Sends text: send a file instead"
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.edit(Edit::PartFile(index, !file), window, cx);
+                                    })),
+                            ),
+                    )
+                    .when(file, |part| {
+                        part.child(
+                            div()
+                                .debug_selector({
+                                    let id = id("choose");
+                                    move || id.clone()
+                                })
+                                .child(
+                                    Button::new(SharedString::from(id("choose-button")))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::FolderOpen)
+                                        .accessibility_label("Choose the file")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.choose_file(Some(value.clone()), window, cx);
+                                        })),
+                                ),
+                        )
+                    })
+            });
             table = table.child(
                 div()
                     .id(SharedString::from(id("row")))
@@ -669,6 +795,7 @@ impl RequestView {
                     .child(handle)
                     .child(toggle)
                     .child(field(&inputs.name, id("name")))
+                    .children(part)
                     .child(field(&inputs.value, id("value")))
                     .child(delete),
             );
@@ -1427,5 +1554,234 @@ mod tests {
         assert!(client.aborted(0));
         assert!(!client.aborted(1));
         assert_eq!(state(&view, cx), RequestState::Sending);
+    }
+
+    use kerux_core::model::{Body, Part, PartContent};
+    use kerux_core::view::body::Kind;
+
+    /// Chooses `kind` in the Body section's selector, as a click in its
+    /// menu does.
+    fn select_body(view: &Entity<RequestView>, kind: Kind, cx: &mut VisualTestContext) {
+        let row = Kind::ALL.iter().position(|k| *k == kind).unwrap();
+        cx.update(|window, cx| {
+            let select = view.read(cx).body_kind_select().clone();
+            select.update(cx, |select, cx| {
+                select.set_selected_index(Some(IndexPath::default().row(row)), window, cx);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    fn body(view: &Entity<RequestView>, cx: &mut VisualTestContext) -> Option<Body> {
+        cx.update(|_, cx| view.read(cx).request().body.clone())
+    }
+
+    /// The text of the body's code editor.
+    fn editor_text(view: &Entity<RequestView>, cx: &mut VisualTestContext) -> String {
+        cx.update(|_, cx| {
+            let editor = view.read(cx).body_editor().expect("a code editor").clone();
+            editor.read(cx).text().to_string()
+        })
+    }
+
+    /// Puts the focus in the body's code editor, at the end of its text.
+    fn focus_editor(view: &Entity<RequestView>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            let editor = view.read(cx).body_editor().expect("a code editor").clone();
+            editor.update(cx, |editor, cx| {
+                editor.focus(window, cx);
+                editor.set_cursor_position(Position::new(u32::MAX, u32::MAX), window, cx);
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    /// Pastes `text` into the body's code editor, which pairs no brackets
+    /// or quotes as typing may.
+    fn paste(view: &Entity<RequestView>, text: &str, cx: &mut VisualTestContext) {
+        focus_editor(view, cx);
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.to_owned()));
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-v"
+        } else {
+            "ctrl-v"
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn switching_the_body_type_keeps_each_ones_content(cx: &mut TestAppContext) {
+        let (view, _sent, _client, cx) = open(cx);
+        click("section-body", cx);
+        assert_eq!(body(&view, cx), None);
+        assert!(cx.debug_bounds("body-editor").is_none());
+
+        select_body(&view, Kind::Json, cx);
+        assert!(cx.debug_bounds("body-editor").is_some());
+        paste(&view, "{\"name\": \"{{user}}\"}", cx);
+        assert_eq!(
+            body(&view, cx),
+            Some(Body::Json {
+                content: "{\"name\": \"{{user}}\"}".into()
+            })
+        );
+
+        // Text starts with the JSON's text, and is edited on its own.
+        select_body(&view, Kind::Text, cx);
+        assert_eq!(editor_text(&view, cx), "{\"name\": \"{{user}}\"}");
+        focus_editor(&view, cx);
+        cx.simulate_input(" plain");
+        assert_eq!(
+            body(&view, cx),
+            Some(Body::Text {
+                content: "{\"name\": \"{{user}}\"} plain".into(),
+                content_type: None
+            })
+        );
+
+        select_body(&view, Kind::Form, cx);
+        click("add-field", cx);
+        cx.simulate_input("a");
+        cx.update(|window, cx| {
+            let value = view.read(cx).row_input(Rows::Form, 0, false).unwrap();
+            value.update(cx, |input, cx| input.focus(window, cx));
+        });
+        cx.simulate_input("1");
+        assert_eq!(
+            body(&view, cx),
+            Some(Body::Form {
+                fields: vec![kerux_core::model::Param::new("a", "1")]
+            })
+        );
+        select_body(&view, Kind::None, cx);
+        assert_eq!(body(&view, cx), None);
+
+        // Each comes back as it was left.
+        select_body(&view, Kind::Json, cx);
+        assert_eq!(editor_text(&view, cx), "{\"name\": \"{{user}}\"}");
+        select_body(&view, Kind::Text, cx);
+        assert_eq!(editor_text(&view, cx), "{\"name\": \"{{user}}\"} plain");
+        select_body(&view, Kind::Form, cx);
+        let shown = cx.update(|_, cx| {
+            let view = view.read(cx);
+            let name = view.row_input(Rows::Form, 0, true).unwrap();
+            name.read(cx).value().to_string()
+        });
+        assert_eq!(shown, "a");
+
+        // Read again from its file, the request keeps nothing else.
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                let request = view.request().clone();
+                view.set_request(request, window, cx);
+            });
+        });
+        select_body(&view, Kind::Json, cx);
+        assert_eq!(editor_text(&view, cx), "");
+    }
+
+    #[gpui_kit::test]
+    fn json_is_checked_and_formatted(cx: &mut TestAppContext) {
+        let (view, _sent, _client, cx) = open(cx);
+        click("section-body", cx);
+        select_body(&view, Kind::Json, cx);
+        paste(&view, "{\"a\":[1,{{n}}],\"b\" 2}", cx);
+        // Checked once typing pauses.
+        assert!(cx.update(|_, cx| view.read(cx).json_problem().is_none()));
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.run_until_parked();
+        let problem = cx.update(|_, cx| view.read(cx).json_problem().cloned());
+        assert_eq!(
+            problem.map(|p| (p.line, p.column)),
+            Some((1, 20)),
+            "the missing `:` is found"
+        );
+        assert!(cx.debug_bounds("json-problem").is_some());
+
+        // Not JSON: Format leaves it.
+        click("format-json", cx);
+        assert_eq!(editor_text(&view, cx), "{\"a\":[1,{{n}}],\"b\" 2}");
+
+        cx.update(|window, cx| {
+            let editor = view.read(cx).body_editor().unwrap().clone();
+            editor.update(cx, |editor, cx| {
+                editor.replace_all("{\"a\":[1,{{n}}],\"b\":{}}", window, cx)
+            });
+        });
+        cx.run_until_parked();
+        click("format-json", cx);
+        let formatted = "{\n  \"a\": [\n    1,\n    {{n}}\n  ],\n  \"b\": {}\n}";
+        assert_eq!(editor_text(&view, cx), formatted);
+        assert_eq!(
+            body(&view, cx),
+            Some(Body::Json {
+                content: formatted.into()
+            })
+        );
+        assert!(cx.debug_bounds("json-problem").is_none());
+    }
+
+    #[gpui_kit::test]
+    fn picked_files_are_written_relative_to_the_collection(cx: &mut TestAppContext) {
+        let (view, _sent, _client, cx) = open(cx);
+        let root = std::env::temp_dir().join("kerux-picker").join("api");
+        cx.update(|_, cx| {
+            view.update(cx, |view, _| view.set_root(Some(root.clone())));
+        });
+        click("section-body", cx);
+
+        // A file body.
+        select_body(&view, Kind::File, cx);
+        click("choose-body-file", cx);
+        cx.simulate_path_prompt_response(|_| Some(vec![root.join("files").join("data.bin")]));
+        cx.run_until_parked();
+        assert_eq!(
+            body(&view, cx),
+            Some(Body::File {
+                path: "files/data.bin".into(),
+                content_type: None
+            })
+        );
+        let shown = cx.update(|_, cx| view.read(cx).body_path_input().read(cx).value());
+        assert_eq!(shown.as_ref(), "files/data.bin");
+
+        // A multipart body: a text part, and one that sends a file.
+        select_body(&view, Kind::Multipart, cx);
+        click("add-part", cx);
+        cx.simulate_input("title");
+        click("add-part", cx);
+        cx.simulate_input("report");
+        click("parts-kind-1", cx);
+        click("parts-choose-1", cx);
+        let outside = root.parent().unwrap().join("r.csv");
+        cx.simulate_path_prompt_response(|_| Some(vec![outside.clone()]));
+        cx.run_until_parked();
+        let part = |name: &str, content: PartContent| Part {
+            name: name.into(),
+            content,
+            content_type: None,
+            enabled: true,
+        };
+        assert_eq!(
+            body(&view, cx),
+            Some(Body::Multipart {
+                parts: vec![
+                    part("title", PartContent::Text(String::new())),
+                    part(
+                        "report",
+                        PartContent::File(outside.to_string_lossy().replace('\\', "/"))
+                    ),
+                ]
+            })
+        );
+        // A cancelled pick changes nothing.
+        click("parts-choose-1", cx);
+        cx.simulate_path_prompt_response(|_| None);
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| Rows::Parts.filled(view.read(cx).request())),
+            2
+        );
     }
 }

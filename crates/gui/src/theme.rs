@@ -5,6 +5,7 @@
 
 use std::rc::Rc;
 
+use gpui_kit::component::highlighter::HighlightThemeStyle;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeConfig, ThemeMode};
 use gpui_kit::{App, Hsla, Rgba, SharedString, WindowAppearance, px};
 use kerux_core::app::{Settings, ThemeChoice};
@@ -178,7 +179,46 @@ impl Palette {
         c.success = color(self.green);
         c.warning = color(self.yellow);
         c.info = color(self.cyan);
+        config.highlight = Some(self.highlight());
         config
+    }
+
+    /// The code editor's colors (the body editor): its background and line
+    /// numbers, and a color per kind of token, all from the palette. Token
+    /// names are Tree-sitter's captures; a name like `string.special.key`
+    /// falls back to `string.special`, then `string`.
+    fn highlight(&self) -> HighlightThemeStyle {
+        // `ThemeStyle` is built only by deserializing it, as from a theme
+        // file. GPUI re-exports serde_json for this.
+        use gpui_kit::private::serde_json::{self, json};
+        let token = |color: &str| json!({ "color": color });
+        let style = json!({
+            "editor.background": self.background,
+            "editor.foreground": self.foreground,
+            "editor.active_line.background": self.secondary,
+            "editor.line_number": self.muted_foreground,
+            "editor.active_line_number": self.foreground,
+            "syntax": {
+                // JSON keys, XML attribute names.
+                "property": token(self.blue),
+                "attribute": token(self.blue),
+                "tag": token(self.blue),
+                "string": token(self.green),
+                "string.escape": token(self.cyan),
+                "string.special": token(self.cyan),
+                "number": token(self.yellow),
+                "boolean": token(self.magenta),
+                "constant": token(self.magenta),
+                "keyword": token(self.magenta),
+                "type": token(self.magenta),
+                "operator": token(self.muted_foreground),
+                "punctuation": token(self.muted_foreground),
+                "comment": token(self.muted_foreground),
+                "embedded": token(self.muted_foreground),
+                "label": token(self.yellow),
+            },
+        });
+        serde_json::from_value(style).expect("the palette's colors are #rrggbb")
     }
 
     /// The colored text, which a `ThemeConfig` only takes from a file.
@@ -366,6 +406,32 @@ mod tests {
                     }
                 }
                 pairs.push(("caret".into(), t.caret, input, ELEMENT));
+                // The code editor: every token, on a line and on the line
+                // with the cursor.
+                let code = &t.highlight_theme.style;
+                let editor = Rgba::from(code.editor_background.expect("set"));
+                let line = over(code.editor_active_line.expect("set"), editor);
+                for (on, under) in [("editor", editor), ("active line", line)] {
+                    let tokens = [
+                        "property", "attribute", "tag", "string", "string.escape",
+                        "string.special", "number", "boolean", "constant",
+                        "keyword", "type", "operator", "punctuation", "comment",
+                        "embedded", "label",
+                    ];
+                    for name in tokens {
+                        let color = code.syntax.style(name).and_then(|s| s.color);
+                        let color = color.unwrap_or_else(|| panic!("{name} has a color"));
+                        pairs.push((format!("{name} on {on}"), color, under, TEXT));
+                    }
+                    let numbers = [
+                        ("line number", code.editor_line_number),
+                        ("active line number", code.editor_active_line_number),
+                        ("code", code.editor_foreground),
+                    ];
+                    for (text, color) in numbers {
+                        pairs.push((format!("{text} on {on}"), color.expect("set"), under, TEXT));
+                    }
+                }
 
                 let failed: Vec<String> = pairs
                     .into_iter()

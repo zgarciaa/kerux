@@ -334,7 +334,8 @@ impl Shell {
         self.changed(cx);
     }
 
-    /// Tells each tab which variables resolve where its request is: in its
+    /// Tells each tab the collection's folder, which picked files are
+    /// relative to, and which variables resolve where its request is: in its
     /// folders for a linked tab, at the collection's top level for the
     /// others. No environment can be chosen yet (milestone 9): what only an
     /// environment defines does not resolve.
@@ -359,8 +360,16 @@ impl Shell {
                 updates.push((tab.view.clone(), resolvable));
             }
         }
+        let root = self
+            .collection_view
+            .read(cx)
+            .folder()
+            .map(std::path::PathBuf::from);
         for (view, resolvable) in updates {
-            view.update(cx, |view, cx| view.set_resolvable(resolvable, cx));
+            view.update(cx, |view, cx| {
+                view.set_resolvable(resolvable, cx);
+                view.set_root(root.clone());
+            });
         }
     }
 
@@ -850,6 +859,7 @@ mod tests {
         Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point,
     };
     use kerux_core::app::State;
+    use kerux_core::view::body::Kind;
     use kerux_core::view::tree::NodeKind;
     use kerux_core::{PreparedRequest, RequestHandle};
     use kerux_storage::{AppFiles, FolderStorage};
@@ -1746,9 +1756,9 @@ mod tests {
 
     fn rows(request: &Request, which: editor::Rows) -> Vec<(String, String, bool)> {
         which
-            .of(request)
+            .cells(request)
             .iter()
-            .map(|row| (row.name.clone(), row.value.clone(), row.enabled))
+            .map(|row| (row.name.to_owned(), row.value.to_owned(), row.enabled))
             .collect()
     }
 
@@ -2019,5 +2029,102 @@ mod tests {
                 .map(|l| l.path.clone())
         });
         assert_eq!(path.as_deref(), Some("search.toml"));
+    }
+
+    /// Chooses `kind` in the active tab's body selector.
+    fn select_body(shell: &Entity<Shell>, kind: Kind, cx: &mut VisualTestContext) {
+        let row = Kind::ALL.iter().position(|k| *k == kind).unwrap();
+        cx.update(|window, cx| {
+            let select = shell.read(cx).active().read(cx).body_kind_select().clone();
+            select.update(cx, |select, cx| {
+                let row = gpui_kit::component::IndexPath::default().row(row);
+                select.set_selected_index(Some(row), window, cx);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    /// Pastes `text` at the end of the active tab's body editor.
+    fn paste_body(shell: &Entity<Shell>, text: &str, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            let view = shell.read(cx).active().read(cx);
+            let editor = view.body_editor().expect("a code editor").clone();
+            editor.update(cx, |editor, cx| {
+                editor.focus(window, cx);
+                let end = gpui_kit::component::input::Position::new(u32::MAX, u32::MAX);
+                editor.set_cursor_position(end, window, cx);
+            });
+        });
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.to_owned()));
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-v"
+        } else {
+            "ctrl-v"
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn the_body_saves_its_type_and_drops_the_others(cx: &mut TestAppContext) {
+        let api = collection_dir("body");
+        write(&api, "files/report.csv", "a,b\n");
+        let (shell, cx) = open(&scratch("body"), cx);
+        open_collection(&shell, &api, cx);
+        cx.executor().allow_parking();
+        click("tree-get.toml", cx);
+        click("section-body", cx);
+
+        // A form, then a multipart body; the form is kept meanwhile.
+        select_body(&shell, Kind::Form, cx);
+        click("add-field", cx);
+        cx.simulate_input("q");
+        select_body(&shell, Kind::Multipart, cx);
+        click("add-part", cx);
+        cx.simulate_input("title");
+        type_in("parts-value-0", "Weekly {{week}}", cx);
+        click("add-part", cx);
+        cx.simulate_input("report");
+        click("parts-kind-1", cx);
+        click("parts-choose-1", cx);
+        cx.simulate_path_prompt_response(|_| Some(vec![api.join("files").join("report.csv")]));
+        cx.run_until_parked();
+        click("add-part", cx);
+        assert_eq!(tab_marks(&shell, cx), [("Get items".into(), true, false)]);
+
+        cx.simulate_keystrokes(keymap::SAVE);
+        let file = api.join("get.toml");
+        let golden = include_str!("../tests/golden/saved-multipart.toml");
+        wait_until(cx, |_| std::fs::read_to_string(&file).unwrap() == golden);
+        wait_until(cx, |cx| !tab_marks(&shell, cx)[0].1);
+
+        // Saved: the form kept before is gone.
+        select_body(&shell, Kind::Form, cx);
+        assert_eq!(
+            active_request(&shell, cx).body,
+            Some(kerux_core::model::Body::Form { fields: vec![] })
+        );
+
+        // A JSON body, formatted, saved as a multi-line string.
+        select_body(&shell, Kind::Json, cx);
+        paste_body(
+            &shell,
+            "{\"user\":\"{{user}}\",\"roles\":[\"admin\"],\"n\":1.50}\n",
+            cx,
+        );
+        click("format-json", cx);
+        cx.simulate_keystrokes(keymap::SAVE);
+        let golden = include_str!("../tests/golden/saved-json-body.toml");
+        wait_until(cx, |_| std::fs::read_to_string(&file).unwrap() == golden);
+        wait_until(cx, |cx| !tab_marks(&shell, cx)[0].1);
+        let loaded = cx.update(|_, cx| {
+            let view = shell.read(cx).collection_view.read(cx);
+            view.collection()
+                .unwrap()
+                .request("get.toml")
+                .unwrap()
+                .clone()
+        });
+        assert_eq!(loaded, editor::for_saving(active_request(&shell, cx)));
     }
 }
