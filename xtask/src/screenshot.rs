@@ -32,7 +32,7 @@ const SETTLE: Duration = Duration::from_millis(500);
 const THEMES: [&str; 2] = ["light", "dark"];
 
 /// A screen, and the ops that lead to it from the one before.
-const SCREENS: [(&str, &[(&str, &str)]); 4] = [
+const SCREENS: [(&str, &[(&str, &str)]); 6] = [
     ("empty", &[]),
     (
         "response",
@@ -51,6 +51,14 @@ const SCREENS: [(&str, &[(&str, &str)]); 4] = [
             ("scroll-tree", ""),
             ("request", "get-items.toml"),
         ],
+    ),
+    (
+        "body-json",
+        &[("request", "users/create-user.toml"), ("section", "body")],
+    ),
+    (
+        "body-multipart",
+        &[("request", "users/upload-report.toml"), ("section", "body")],
     ),
 ];
 

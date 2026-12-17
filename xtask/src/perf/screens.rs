@@ -13,7 +13,8 @@
 //! - `body <file>`: shows the file as a JSON body in the editor, with focus;
 //!   `bytes=<n>`.
 //! - `type <text>`: types each character through GPUI's input path, once the
-//!   frame of the previous one was presented; `keys=<n>`, and `p50_us`,
+//!   frame of the previous one was presented; `keys=<n>`, the body's
+//!   `bytes=<n>` after them, and `p50_us`,
 //!   `p95_us` and `max_us` from key event to present (Q7).
 //! - `history`: opens the panel; `entries=<n>` on the first page.
 //! - `history-close`: closes it.
@@ -233,6 +234,8 @@ pub fn typing(gui: &Path, data: &Path, target: &Path, report: &mut Report) -> Re
     if body.is_ack() && matches!(typed, Reply::Skipped(SkipReason::Timeout(_))) {
         return Err(format!("typing {KEYS} keys did not end: {typed}"));
     }
+    // The keys reached the body: one byte each.
+    expect_count("type", &typed, "bytes", text.len() + KEYS)?;
     typing_lines(&typed, report)?;
     if let Some(mem) = mem {
         report.lines.push(
