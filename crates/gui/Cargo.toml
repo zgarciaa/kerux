@@ -16,6 +16,8 @@ gpui-kit.workspace = true
 kerux-core.workspace = true
 kerux-http.workspace = true
 kerux-storage = { workspace = true, features = ["watch", "os-trash"] }
+tree-sitter.workspace = true
+tree-sitter-xml.workspace = true
 
 # Bench mode only (`KERUX_BENCH=1`): the process start time and the `scale`
 # op.

@@ -37,6 +37,15 @@
 //!   that shows the last row (`rows=<n>`).
 //! - `scale <percent> <window>`: draws the window as on a monitor with that
 //!   scale (Windows only; `window` is its handle).
+//! - `section <params|headers|body>`: shows that section of the active tab.
+//! - `body <file>`: shows the file as the active tab's JSON body, in the
+//!   Body section, with the focus in its editor at the start; `bytes=<n>`.
+//! - `type <text>`: types each character of `text` (`a`–`z`, `0`–`9`) through GPUI's key
+//!   dispatch, the next one once the frame that shows the previous one was
+//!   presented. Acked after the last one with `keys=<n>`, the body's
+//!   `bytes=<n>` (so that the keys are seen to reach it) and `p50_us`,
+//!   `p95_us` and `max_us`: from just before a key is dispatched to just
+//!   after the present of the frame that shows it (Q7).
 //! - `quit`.
 //!
 //! All but `stats` and `quit` are acked after the present of the next
@@ -74,6 +83,7 @@ use gpui_kit::{
 use kerux_core::app::ThemeChoice;
 use kerux_http::Flavor;
 
+use crate::request_view::Section;
 use crate::{RequestView, Shell, shell::Panel};
 
 /// Whether bench mode is on (`KERUX_BENCH=1`), read once.
@@ -139,6 +149,19 @@ thread_local! {
     static REOPENED: RefCell<Reopened> = const { RefCell::new(Reopened::Unknown) };
     /// A `reopened` op waits for its answer.
     static REOPENED_WAITING: Cell<bool> = const { Cell::new(false) };
+    /// The `type` op being run.
+    static TYPING: RefCell<Option<Typing>> = const { RefCell::new(None) };
+}
+
+/// A `type` op: the keys left, and the time of each one typed.
+struct Typing {
+    window: AnyWindowHandle,
+    /// The view typed in, whose body's size the ack gives.
+    view: Entity<RequestView>,
+    keys: VecDeque<char>,
+    /// When the key whose frame is awaited was dispatched.
+    sent: Option<Instant>,
+    times: Vec<Duration>,
 }
 
 /// Where the collection reopened at start is.
@@ -202,6 +225,19 @@ pub fn frame_end(url: FocusHandle, state: &'static str) -> impl IntoElement {
 
 fn frame_painted(url: &FocusHandle, state: &'static str, window: &Window, cx: &mut App) {
     let acks = CLOCK.with(|c| c.pending_acks.take());
+    let typed = TYPING.with_borrow_mut(|typing| typing.as_mut().and_then(|t| t.sent.take()));
+    if let Some(sent) = typed {
+        // After the present of this frame, which shows the key.
+        cx.defer(move |cx| {
+            let elapsed = sent.elapsed();
+            TYPING.with_borrow_mut(|typing| {
+                if let Some(typing) = typing {
+                    typing.times.push(elapsed);
+                }
+            });
+            type_next(state, cx);
+        });
+    }
     let reopened = REOPENED.with_borrow_mut(|reopened| match reopened {
         Reopened::Loaded(requests) => {
             let requests = *requests;
@@ -251,6 +287,57 @@ fn frame_painted(url: &FocusHandle, state: &'static str, window: &Window, cx: &m
             None => eprintln!("first_frame_ms={}", main_start().elapsed().as_millis()),
         });
     }
+}
+
+/// Dispatches the next key of the `type` op, or acks it when none is left.
+/// `state` is the request state the last frame showed.
+fn type_next(state: &'static str, cx: &mut App) {
+    let next = TYPING.with_borrow_mut(|typing| {
+        let typing = typing.as_mut()?;
+        let key = typing.keys.pop_front()?;
+        typing.sent = Some(Instant::now());
+        Some((typing.window, key))
+    });
+    let Some((window, key)) = next else {
+        let Some(typing) = TYPING.take() else {
+            return;
+        };
+        let (p50, p95, max) = percentiles(typing.times.clone());
+        let bytes = typing.view.read(cx).body_bytes();
+        eprintln!(
+            "bench op=type state={state} keys={} bytes={bytes} p50_us={} p95_us={} max_us={}",
+            typing.times.len(),
+            p50.as_micros(),
+            p95.as_micros(),
+            max.as_micros()
+        );
+        return;
+    };
+    // `parse` takes static text: the keys `type` can send.
+    const KEYS: &str = "abcdefghijklmnopqrstuvwxyz0123456789";
+    let keystroke = KEYS
+        .find(key)
+        .and_then(|at| gpui_kit::Keystroke::parse(&KEYS[at..at + 1]).ok());
+    let dispatched = keystroke.is_some_and(|keystroke| {
+        window
+            .update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx))
+            .is_ok()
+    });
+    if !dispatched {
+        TYPING.take();
+        eprintln!("bench op=type state=failed key={key:?}");
+    }
+}
+
+/// The median, the 95th percentile (nearest rank) and the maximum of
+/// `times`; zero when there are none.
+fn percentiles(mut times: Vec<Duration>) -> (Duration, Duration, Duration) {
+    if times.is_empty() {
+        return Default::default();
+    }
+    times.sort();
+    let rank = |p: usize| times[(times.len() * p).div_ceil(100).max(1) - 1];
+    (rank(50), rank(95), times[times.len() - 1])
 }
 
 /// Takes the frame statistics since the previous call.
@@ -421,6 +508,51 @@ fn run_op(op: Op<'_>, target: &Target, cx: &mut App) {
             target.change_shell("request", cx, |shell, window, cx| {
                 shell.open_request(&path, true, window, cx);
             });
+        }
+        "section" => {
+            let section = match op.args {
+                "headers" => Section::Headers,
+                "body" => Section::Body,
+                _ => Section::Params,
+            };
+            ack_after_next_frame("section");
+            target
+                .request(cx)
+                .update(cx, |view, cx| view.show_section(section, cx));
+        }
+        "body" => {
+            let path = PathBuf::from(op.args);
+            let view = target.request(cx);
+            let window = target.window;
+            cx.spawn(async move |cx: &mut AsyncApp| {
+                let read = cx
+                    .background_executor()
+                    .spawn(async move { std::fs::read_to_string(path) })
+                    .await;
+                let Ok(text) = read else {
+                    eprintln!("bench op=body state=unreadable");
+                    return;
+                };
+                let shown = cx.update(|cx| {
+                    window.update(cx, |_, window, cx| {
+                        view.update(cx, |view, cx| view.bench_body(text, window, cx));
+                    })
+                });
+                if shown.is_err() {
+                    eprintln!("bench op=body state=no-window");
+                }
+            })
+            .detach();
+        }
+        "type" => {
+            TYPING.set(Some(Typing {
+                window: target.window,
+                view: target.request(cx),
+                keys: op.args.chars().collect(),
+                sent: None,
+                times: Vec::new(),
+            }));
+            type_next("idle", cx);
         }
         "scroll-tree" => {
             let view = target.shell.read(cx).collection_view().clone();

@@ -142,7 +142,16 @@ gpui-kit = { version = "=0.12.0", default-features = false, features = [
     "component",
     "assets",
     "x11",
+    "tree-sitter",
 ] }
+# The body editor's highlighting (kerux-gui). gpui-kit's `tree-sitter`
+# feature brings tree-sitter and its JSON grammar; XML is not one of
+# gpui-component's languages, so its grammar is registered by kerux-gui,
+# which names `tree_sitter::Language` and needs the same tree-sitter
+# (no other package). C grammars built with `cc`, already in the tree
+# (approved 2026-12-17).
+tree-sitter = { version = "0.26.13", default-features = false }
+tree-sitter-xml = "0.7"
 
 [profile.release]
 opt-level = 3

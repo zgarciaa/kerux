@@ -1,0 +1,15 @@
+name = "Get items"
+method = "GET"
+url = "https://a.test/items"
+
+[body]
+type = "json"
+content = '''
+{
+  "user": "{{user}}",
+  "roles": [
+    "admin"
+  ],
+  "n": 1.50
+}
+'''

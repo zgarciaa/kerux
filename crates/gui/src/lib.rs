@@ -88,8 +88,30 @@ actions!(
 /// opening a window; tests call it too.
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
+    register_languages();
     theme::install(cx);
     keymap::bind(cx);
+}
+
+/// Adds XML to the languages the code editor highlights; JSON and plain
+/// text come with gpui-component.
+fn register_languages() {
+    use gpui_kit::component::highlighter::{GrammarConfig, LanguageRegistry};
+    let registry = LanguageRegistry::singleton();
+    if registry.language("xml").is_some() {
+        return;
+    }
+    registry.register(
+        "xml",
+        &GrammarConfig::new(
+            "xml",
+            tree_sitter::Language::new(tree_sitter_xml::LANGUAGE_XML),
+            Vec::new(),
+            tree_sitter_xml::XML_HIGHLIGHT_QUERY,
+            "",
+            "",
+        ),
+    );
 }
 
 /// Runs the app: one window with the shell. Returns when the app quits.

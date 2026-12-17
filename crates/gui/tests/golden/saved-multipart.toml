@@ -1,0 +1,10 @@
+name = "Get items"
+method = "GET"
+url = "https://a.test/items"
+
+[body]
+type = "multipart"
+parts = [
+  { name = "title", value = "Weekly {{week}}" },
+  { name = "report", file = "files/report.csv" },
+]
