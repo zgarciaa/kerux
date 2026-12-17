@@ -47,7 +47,9 @@ GPUI through `gpui-pre`; GPUI Fast is not in the build.
 `gpui-kit` with `default-features = false` and `gpui-pre`, `component`,
 `assets`, `x11`: the defaults minus `web-threads`, which only matters for
 wasm32. Wayland is always on in GPUI's Linux platform; `x11` adds the X11
-backend. `kerux-gui`'s dev-dependency adds `test-support`.
+backend. `kerux-gui`'s dev-dependency adds `test-support`. `tree-sitter`
+(Phase 2 milestone 7) gives the code editor its highlighting, with the JSON
+grammar; XML comes from `tree-sitter-xml`, registered by `kerux-gui`.
 
 ## Setup
 
@@ -272,6 +274,32 @@ Learned in Phase 2 milestone 3 (`crates/gui/src/theme.rs`, `shell.rs`,
 - Scale for captures: on Windows a `WM_DPICHANGED` sent to the window from
   another thread of the process (it cannot be posted); on X11
   `GPUI_X11_SCALE_FACTOR`.
+
+## Code editor
+
+Learned in Phase 2 milestone 7 (`crates/gui/src/request_view/body.rs`).
+
+- The code editor is `EditorState` (`InputBaseState<EditorMode>`) drawn by
+  `input::Editor`; `.language("json")` picks a grammar by name from
+  `highlighter::LanguageRegistry`. `"text"` is plain. A grammar that
+  gpui-component does not ship is added with `LanguageRegistry::register`
+  and a `GrammarConfig` (its `tree_sitter::Language` and highlight query),
+  so the crate naming it depends on the same `tree-sitter`.
+- It emits `InputEvent::Change` like an input. `text()` borrows its `Rope`;
+  `value()` copies it into a new string every call. `set_value` applies
+  at once and clears undo; `replace_all` keeps the edit undoable (Format
+  JSON uses it).
+- Its colors are `Theme::highlight_theme`, set from a `ThemeConfig` only
+  when the config has `highlight`: without it, switching themes keeps the
+  stock light one (a white editor in the dark theme). `ThemeStyle` has no
+  constructor, so the style is deserialized (`gpui_kit::private::serde_json`).
+  A capture such as `string.special.key` falls back to `string.special`,
+  then `string`.
+- Tests paste JSON into it (`write_to_clipboard` and `ctrl-v`), so it goes
+  in as written whatever the editor does with typed brackets.
+  `simulate_path_prompt_response` answers `cx.prompt_for_paths`.
+- `Window::dispatch_keystroke` types into the focused editor (bench `type`);
+  `Keystroke::parse` takes a `&'static str`.
 
 ## Memory
 
