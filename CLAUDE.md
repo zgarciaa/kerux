@@ -148,23 +148,21 @@ headers tables (toggle, add, delete, drag to reorder), Mod+S saves through
 `Commands::save_request` (an unsaved tab asks a name), Mod+L focuses the
 URL; `Linked` keeps the whole request, drafts keep params and headers
 (Q34); golden file `crates/gui/tests/golden/saved-request.toml`.
-Milestone 7 (body editor) in progress 2026-12-17, code done on branch
-`phase2-m07-body-editor`: `kerux_core::view::body` (kinds, `switch` keeps
+Milestone 7 (body editor) done 2026-12-21: `kerux_core::view::body` (kinds, `switch` keeps
 each kind until save, `check_json`, `format_json` keeping tokens and
 `{{vars}}`, `stored_path`), form and part rows in `view::editor`; the GUI's
 Body section (`crates/gui/src/request_view/body.rs`) with gpui-component's
 code editor, Tree-sitter highlighting (gpui-kit `tree-sitter` feature,
 `tree-sitter-xml` registered in `init`), palette colors for the editor,
-file picker; bench ops `section`, `body`, `type`. Timings measured
-on Windows 2026-12-21 (typing p95 2.5–2.9 ms); still to do: WSLg.
-Milestone 8 (auth tab) in progress 2026-12-21, code done on branch
-`phase2-m08-auth-tab` (on top of 7's): `kerux_core::view::auth` (kinds,
+file picker; bench ops `section`, `body`, `type`. Typing p95 is
+2.5–2.9 ms.
+Milestone 8 (auth tab) done 2026-12-21: `kerux_core::view::auth` (kinds,
 fields, `AuthPlace`: what `inherit` means here), one `AuthEditor` in the
 request's Auth section and in the "Auth…" dialog of folders and the
 collection; a credential typed as text becomes a secret of the collection
 on save (Q36; `Commands::save_edited_request`,
 `create_edited_request`, `save_auth`), "Set value…" sets a declared one;
-tests use a keychain in memory. Still to do: WSLg.
+tests use a keychain in memory.
 
 ## Hard rules
 

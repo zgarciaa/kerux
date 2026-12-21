@@ -1,6 +1,6 @@
 # Phase 2, milestone 7 — Body editor
 
-[Phase 2](README.md) · In progress · Labels: `area:gui`
+[Phase 2](README.md) · Done 2026-12-21 · Labels: `area:gui`
 
 ## Goal
 
@@ -18,8 +18,7 @@ Edit every body type. Done when:
 
 ## Results
 
-Code done 2026-12-17, timings measured on Windows 2026-12-21; WSLg is
-still to be measured.
+Code done 2026-12-17, timings measured 2026-12-21.
 
 - **Types**: the selector offers the spec's types (no body, JSON, XML,
   text, form URL-encoded, multipart form, file): the goal's "raw" is XML
@@ -80,6 +79,19 @@ The binary grows 0.9 MiB with the grammars and the editor. Startup
 was measured against the milestone 6 binary in turns, on an idle machine:
 both are over the line, as before, and the difference (0.5 to 8.5 ms a
 round) is close to the spread between rounds.
+
+**Measured on WSLg** (2026-12-21, release build, software Vulkan, MiB, with milestone
+8 on top):
+
+| Scenario | Budget | Wayland | X11 |
+|---|---|---|---|
+| Idle private, 500 requests, 30 s | ≤ 60 | **159.5 (over)** | **165.1 (over)** |
+| Longest frame, opening / scrolling the tree | < 16 ms | 2.0 / 3.3 ms | 1.7 / 2.9 ms |
+| Key to frame, p95, 1 MB JSON body | < 16 ms | 2.7 ms | 2.9 ms |
+| First frame, median of 20, collection reopened | < 300 ms | 254 ms | 231.5 ms |
+
+The memory over budget is the software renderer's, as in milestone 6 (158.3
+and 164.2).
 
 Not done: `{{variables}}` are not marked in the body editor (the URL and
 the tables mark them); a text or file body's `content_type` and a part's

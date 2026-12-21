@@ -1,6 +1,6 @@
 # Phase 2, milestone 8 — Auth tab
 
-[Phase 2](README.md) · In progress · Labels: `area:gui` `area:core`
+[Phase 2](README.md) · Done 2026-12-21 · Labels: `area:gui` `area:core`
 
 ## Goal
 
@@ -14,8 +14,6 @@ collection. Done when:
 
 ## Results
 
-Code done 2026-12-21.
-
 - **Auth section** (`crates/gui/src/auth_editor.rs`, logic in
   `kerux_core::view::auth`): a type selector (Inherit, No auth, Bearer
   token, Basic, API key) that keeps what each type had until save, as the
@@ -25,9 +23,9 @@ Code done 2026-12-21.
   in a folder's context menu and in the collection's menu. The collection
   has no "Inherit". If the file got another auth while the dialog was open,
   saving is a conflict.
-- **Typed credentials are secrets** ([Q36](../open-questions.md#q36)): on save, the text of a token, password or key
-  goes to the keychain, `collection.toml` declares `name = { secret = true
-  }` and the auth gets `{{name}}` (`Commands::save_edited_request`,
+- **Typed credentials are secrets** ([Q36](../open-questions.md#q36)):
+  on save, the text of a token, password or key goes to the keychain,
+  `collection.toml` declares `name = { secret = true }` and the auth gets `{{name}}` (`Commands::save_edited_request`,
   `create_edited_request`, `save_auth`). The files are checked for conflicts
   before the keychain is written. When the keychain refuses, nothing is
   saved, the tab keeps its edits and the notice says that a `{{variable}}`
@@ -69,7 +67,19 @@ of milestones 6, 7 and 8 in turns on an idle machine):
 
 Startup is over budget as before (milestone 6's binary: 343, 350, 359.5
 ms): this milestone does not cost time, since the editor is made when it
-shows. WSLg is still to be measured.
+shows.
+
+**Measured on WSLg** (2026-12-21, release build, software Vulkan, MiB):
+
+| Scenario | Budget | Wayland | X11 |
+|---|---|---|---|
+| Idle private, 500 requests, 30 s | ≤ 60 | **159.5 (over)** | **165.1 (over)** |
+| Longest frame, opening / scrolling the tree | < 16 ms | 2.0 / 3.3 ms | 1.7 / 2.9 ms |
+| Key to frame, p95, 1 MB JSON body | < 16 ms | 2.7 ms | 2.9 ms |
+| First frame, median of 20, collection reopened | < 300 ms | 254 ms | 231.5 ms |
+
+The memory over budget is the software renderer's, as in milestone 6 (158.3
+and 164.2). `cargo test --workspace` passes there too.
 
 Not done: which environment declares a new secret cannot be chosen
 (milestone 9 has the active environment); a Basic user name typed as text
