@@ -71,6 +71,29 @@ pub enum Auth {
     },
 }
 
+impl Auth {
+    /// The field that holds the credential, by its name in the file, and its
+    /// text: the token, the password or the key.
+    pub fn credential(&self) -> Option<(&'static str, &Sensitive)> {
+        match self {
+            Auth::Inherit | Auth::None => None,
+            Auth::Bearer { token } => Some(("token", token)),
+            Auth::Basic { password, .. } => Some(("password", password)),
+            Auth::ApiKey { value, .. } => Some(("value", value)),
+        }
+    }
+
+    /// The text of [`Auth::credential`], to change it.
+    pub fn credential_mut(&mut self) -> Option<&mut Sensitive> {
+        match self {
+            Auth::Inherit | Auth::None => None,
+            Auth::Bearer { token } => Some(token),
+            Auth::Basic { password, .. } => Some(password),
+            Auth::ApiKey { value, .. } => Some(value),
+        }
+    }
+}
+
 /// Where an API key goes: the `in` field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]

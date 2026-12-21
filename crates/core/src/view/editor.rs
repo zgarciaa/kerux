@@ -1,15 +1,16 @@
 //! The request editor: the edits it makes to a request (method, URL, the
-//! params and headers tables, the body) and which of the `{{variables}}` it
+//! params and headers tables, the body, the auth) and which of the `{{variables}}` it
 //! shows resolve.
 //!
-//! The editor holds a whole [`Request`]; what it does not edit yet (auth,
-//! asserts) comes from the file and goes back to it unchanged. Switching
-//! the body's kind is [`super::body::switch`].
+//! The editor holds a whole [`Request`]; what it does not edit yet
+//! (asserts) comes from the file and goes back to it unchanged. Switching
+//! the body's kind is [`super::body::switch`], and the auth's
+//! [`super::auth::switch`].
 
 use std::collections::HashSet;
 use std::ops::Range;
 
-use crate::model::{Body, Method, Param, Part, PartContent, Request, SecretRef, Sensitive};
+use crate::model::{Auth, Body, Method, Param, Part, PartContent, Request, SecretRef, Sensitive};
 use crate::vars::{
     OnUnresolved, Piece, Resolver, Scope, SecretError, SecretKey, SecretStore, parse,
 };
@@ -175,6 +176,7 @@ pub enum Edit {
     Content(String),
     /// The path of a `file` body.
     Path(String),
+    Auth(Auth),
 }
 
 /// Applies `edit` to `request`. Returns whether the URL the editor shows
@@ -234,6 +236,10 @@ pub fn apply(request: &mut Request, edit: Edit) -> bool {
             if let Some(Body::File { path, .. }) = &mut request.body {
                 *path = text;
             }
+            false
+        }
+        Edit::Auth(auth) => {
+            request.auth = auth;
             false
         }
     }

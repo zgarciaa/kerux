@@ -10,8 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::model::{
-    Auth, Body, FolderFile, Param, PartContent, Request, Scripts, SecretRef, Sensitive, Variable,
-    VariableDecls, Variables,
+    Auth, Body, Collection, FolderFile, Item, Param, PartContent, Request, Scripts, SecretRef,
+    Sensitive, Variable, VariableDecls, Variables,
 };
 use crate::vars::{Piece, env_var_name, parse};
 
@@ -428,6 +428,87 @@ fn walk_scripts(at: &str, scripts: &mut Scripts, visit: &mut Visit<'_>) {
     }
     if let Some(script) = &mut scripts.tests {
         visit(at, Kind::Text("the test script"), script);
+    }
+}
+
+/// Takes the credential typed in `auth` out of it: the text becomes
+/// `{{name}}`, and the value of each new name is returned. A credential with
+/// no variables is one secret, whole; around variables, text that can be a
+/// credential is one, as in [`NewCollection::move_secrets`]. `taken`: the
+/// names not to use ([`names_in_use`]).
+pub(crate) fn move_credential(
+    auth: &mut Auth,
+    taken: &HashSet<String>,
+) -> BTreeMap<String, Sensitive> {
+    let hint = match auth {
+        Auth::ApiKey { name, .. } => name.clone(),
+        _ => auth.credential().map_or("", |(field, _)| field).to_owned(),
+    };
+    let Some(credential) = auth.credential_mut() else {
+        return BTreeMap::new();
+    };
+    let mut mover = Mover {
+        taken: taken.clone(),
+        by_value: BTreeMap::new(),
+        values: BTreeMap::new(),
+    };
+    let text = credential.expose();
+    let moved = if text.is_empty() {
+        String::new()
+    } else if Shape::of(text).names.is_empty() {
+        variable(&mover.secret(&hint, &plain(text)))
+    } else {
+        mover.replace(&hint, text)
+    };
+    *credential = Sensitive::new(moved);
+    mover
+        .values
+        .into_iter()
+        .filter_map(|(name, value)| Some((name, value?)))
+        .collect()
+}
+
+/// Every variable name that `collection` defines, in any scope, or uses, as
+/// [`env_var_name`] gives them.
+pub(crate) fn names_in_use(collection: &Collection) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let mut declared = |variables: &VariableDecls| {
+        for (name, variable) in variables.iter() {
+            names.insert(env_var_name(name));
+            if let Variable::Value(value) = variable {
+                names.extend(Shape::of(value).names.iter().map(|n| env_var_name(n)));
+            }
+        }
+    };
+    declared(&collection.file.variables);
+    for environment in collection.environments.values() {
+        declared(&environment.file.variables);
+    }
+    let mut visit = |_: &str, kind: Kind<'_>, value: &mut String| {
+        if let Kind::Variable(name) = kind {
+            names.insert(env_var_name(name));
+        }
+        if !matches!(kind, Kind::Text(_)) {
+            names.extend(Shape::of(value).names.iter().map(|n| env_var_name(n)));
+        }
+    };
+    // The walk is written once, for changes: it gets copies.
+    walk_auth(TOP, &mut collection.file.auth.clone(), &mut visit);
+    walk_loaded(&collection.items, &mut visit);
+    names
+}
+
+fn walk_loaded(items: &[Item], visit: &mut Visit<'_>) {
+    for item in items {
+        match item {
+            Item::Request(entry) => walk_request("", &mut entry.request.clone(), visit),
+            Item::Folder(folder) => {
+                walk_variables("", &mut folder.file.variables.clone(), visit);
+                walk_auth("", &mut folder.file.auth.clone(), visit);
+                walk_loaded(&folder.items, visit);
+            }
+            Item::Broken(_) => {}
+        }
     }
 }
 

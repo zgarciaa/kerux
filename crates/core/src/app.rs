@@ -6,7 +6,7 @@ use std::ops::{Range, RangeInclusive};
 
 use serde::Deserialize;
 
-use crate::model::{Method, Param, Request};
+use crate::model::{Auth, Method, Param, Request, Sensitive};
 use crate::new_collection::is_possible_name;
 use crate::vars::{Piece, parse};
 
@@ -141,6 +141,9 @@ pub struct Draft {
     pub url: String,
     pub query: Vec<Param>,
     pub headers: Vec<Param>,
+    /// Without the credential and the user name, unless they are only
+    /// `{{variables}}`.
+    pub auth: Auth,
     /// The path of its request in [`State::last_collection`]; `None` for a
     /// request that is not in the collection.
     pub request: Option<String>,
@@ -161,7 +164,9 @@ impl Draft {
     /// What is kept of `request` (Q34): its method, its URL as for
     /// [`Draft::new`], and its params and headers, each with its value
     /// dropped when its name may be a secret's. `{{name}}` stays a name, and
-    /// what is only variables is kept.
+    /// what is only variables is kept. An auth keeps its credential, and the
+    /// user name of a Basic one (some APIs take their key there), only when
+    /// they are variables.
     pub fn of(request: &Request) -> Self {
         let rows = |rows: &[Param]| {
             rows.iter()
@@ -178,12 +183,14 @@ impl Draft {
         Draft {
             query: rows(&request.query),
             headers: rows(&request.headers),
+            auth: auth_without_secrets(&request.auth),
             ..Draft::new(request.method.as_str(), &request.url)
         }
     }
 
     /// The request the editor shows for this draft, named `name`: its
-    /// method (`GET` if it is not a method), URL, params and headers.
+    /// method (`GET` if it is not a method), URL, params, headers and
+    /// auth.
     pub fn to_request(&self, name: &str) -> Request {
         Request {
             method: Method::try_from(self.method.clone())
@@ -191,6 +198,7 @@ impl Draft {
             url: self.url.clone(),
             query: self.query.clone(),
             headers: self.headers.clone(),
+            auth: self.auth.clone(),
             ..Request::new(name)
         }
     }
@@ -220,6 +228,23 @@ fn without_secrets(url: &str) -> String {
         }
     }
     out
+}
+
+/// `auth` without its credential and its user name; what is only variables
+/// stays.
+fn auth_without_secrets(auth: &Auth) -> Auth {
+    let mut auth = auth.clone();
+    if let Some(credential) = auth.credential_mut()
+        && !is_only_variables(credential.expose())
+    {
+        *credential = Sensitive::default();
+    }
+    if let Auth::Basic { username, .. } = &mut auth
+        && !is_only_variables(username)
+    {
+        username.clear();
+    }
+    auth
 }
 
 /// Whether `template` has no text of its own, but for the `:` between a user
@@ -305,6 +330,36 @@ mod tests {
             "host?",
         ] {
             assert_eq!(kept(url), url);
+        }
+    }
+
+    #[test]
+    fn drafts_keep_an_auth_without_its_credential() {
+        let basic = |username: &str, password: &str| Auth::Basic {
+            username: username.into(),
+            password: Sensitive::new(password),
+        };
+        let key = |value: &str| Auth::ApiKey {
+            name: "X-Api-Key".into(),
+            value: Sensitive::new(value),
+            location: crate::model::ApiKeyLocation::Query,
+        };
+        for (auth, kept) in [
+            (Auth::Inherit, Auth::Inherit),
+            (Auth::None, Auth::None),
+            (basic("ada", "{{password}}"), basic("", "{{password}}")),
+            (basic("{{user}}", "s3cr3t"), basic("{{user}}", "")),
+            (key("s3cr3t"), key("")),
+            (key("s3cr3t{{x}}"), key("")),
+            (key("{{key}}"), key("{{key}}")),
+        ] {
+            let request = Request {
+                auth,
+                ..Request::new("R")
+            };
+            let draft = Draft::of(&request);
+            assert_eq!(draft.auth, kept);
+            assert_eq!(draft.to_request("R").auth, kept);
         }
     }
 

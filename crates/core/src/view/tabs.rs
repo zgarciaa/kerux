@@ -210,7 +210,7 @@ impl Linked {
     /// same, but for the text a [`Draft`] leaves out) takes the whole file.
     /// One that shows something else was edited before the app quit, and is
     /// not flagged: it takes the file with its edits (method, URL, params,
-    /// headers) over it.
+    /// headers, auth) over it.
     pub fn reload(&mut self, collection: &Collection, request: &Request) -> Option<Request> {
         let entry = match find(collection, &self.path) {
             Found::Request(entry) => entry,
@@ -238,6 +238,13 @@ impl Linked {
                     url: request.url.clone(),
                     query: request.query.clone(),
                     headers: request.headers.clone(),
+                    // The file's, unless another was set: the draft left its
+                    // credential out.
+                    auth: if Draft::of(request).auth == Draft::of(file).auth {
+                        file.auth.clone()
+                    } else {
+                        request.auth.clone()
+                    },
                     ..file.clone()
                 })
             }
@@ -252,6 +259,33 @@ impl Linked {
         self.saved = Some(file.clone());
         self.flag = None;
         show
+    }
+}
+
+impl Linked {
+    /// The app saved `sent`, what the editor showed when it was asked to, as
+    /// `entry`: the same request, but for a credential typed in its auth,
+    /// which the file has as the `{{name}}` of a secret. `request` is what
+    /// the editor shows now. Returns the request it must show instead, when
+    /// that changes: the file's, with what was typed since over it.
+    pub fn saved_as(
+        &mut self,
+        sent: &Request,
+        entry: &RequestEntry,
+        request: &Request,
+    ) -> Option<Request> {
+        let file = &entry.request;
+        self.name = file.name.clone();
+        self.revision = Some(entry.revision);
+        self.saved = Some(file.clone());
+        self.flag = None;
+        if !editor::is_edited(request, sent) {
+            return Some(file.clone());
+        }
+        (request.auth == sent.auth && request.auth != file.auth).then(|| Request {
+            auth: file.auth.clone(),
+            ..request.clone()
+        })
     }
 }
 
@@ -496,6 +530,75 @@ mod tests {
         assert_eq!(tab.flag(), None);
         assert!(tab.is_edited(&shown));
         assert!(!tab.is_edited(&whole));
+    }
+
+    fn bearer(token: &str) -> crate::model::Auth {
+        crate::model::Auth::Bearer {
+            token: crate::model::Sensitive::new(token),
+        }
+    }
+
+    #[test]
+    fn a_restored_tab_keeps_the_files_credential_and_a_new_auth() {
+        let mut file = one("GET", "/a", b"1");
+        let Some(Item::Folder(users)) = file.items.first_mut() else {
+            unreachable!()
+        };
+        let Item::Request(entry) = &mut users.items[0] else {
+            unreachable!()
+        };
+        entry.request.auth = bearer("by-hand");
+        let mut draft = Draft::of(&entry.request).to_request("get");
+        draft.url = "/b".into();
+        assert_eq!(draft.auth, bearer(""));
+        let restored = |draft: &Request| {
+            Linked::restored("users/get.toml")
+                .reload(&file, draft)
+                .unwrap()
+        };
+        assert_eq!(restored(&draft).auth, bearer("by-hand"));
+        draft.auth = bearer("{{token}}");
+        assert_eq!(restored(&draft).auth, bearer("{{token}}"));
+    }
+
+    #[test]
+    fn a_saved_tab_takes_the_secrets_name_and_keeps_what_was_typed_since() {
+        let sent = Request {
+            auth: bearer("s3cr3t"),
+            ..shown("GET", "/b")
+        };
+        let entry = RequestEntry {
+            file_name: "get.toml".into(),
+            request: Request {
+                auth: bearer("{{token}}"),
+                ..sent.clone()
+            },
+            revision: Revision::of(b"2"),
+        };
+        let saved = |now: &Request| {
+            let mut tab = linked(&one("GET", "/a", b"1"));
+            let show = tab.saved_as(&sent, &entry, now);
+            assert_eq!((tab.saved(), tab.flag()), (Some(&entry.request), None));
+            show
+        };
+        assert_eq!(saved(&sent), Some(entry.request.clone()));
+        let typed = Request {
+            url: "/c".into(),
+            ..sent.clone()
+        };
+        assert_eq!(
+            saved(&typed),
+            Some(Request {
+                url: "/c".into(),
+                ..entry.request.clone()
+            })
+        );
+        // Another credential typed since is another edit.
+        let typed = Request {
+            auth: bearer("s3cr3t2"),
+            ..sent.clone()
+        };
+        assert_eq!(saved(&typed), None);
     }
 
     #[test]

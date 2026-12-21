@@ -907,4 +907,209 @@ mod secrets {
         );
         assert_eq!(c.environments["ci"].file.name, "CI");
     }
+
+    fn bearer(token: &str) -> Auth {
+        Auth::Bearer {
+            token: Sensitive::new(token),
+        }
+    }
+
+    fn with_auth(name: &str, auth: Auth) -> Request {
+        Request {
+            auth,
+            ..request(name)
+        }
+    }
+
+    /// Every secret the keychain has, as `name = value`.
+    fn all(keychain: &MemoryKeychain) -> Vec<String> {
+        keychain
+            .entries
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|((_, _, name), value)| format!("{name} = {}", value.expose()))
+            .collect()
+    }
+
+    #[test]
+    fn a_typed_credential_becomes_a_secret_of_the_collection() {
+        let (fake, mut c) = with_variables();
+        let keychain = MemoryKeychain::default();
+        let commands = Commands::new(&fake, &fake);
+        commands
+            .save_edited_request(
+                &mut c,
+                "a.toml",
+                with_auth("A", bearer("s3cr3t")),
+                &keychain,
+            )
+            .unwrap();
+        // `token` is the environment's, which would hide the collection's.
+        assert_eq!(all(&keychain), ["token_2 = s3cr3t"]);
+        assert_eq!(c.request("a.toml").unwrap().auth, bearer("{{token_2}}"));
+        assert_eq!(
+            c.file.variables.get("token_2"),
+            Some(&Variable::Secret(SecretRef::default()))
+        );
+        let collection = "write collection.toml: order [\"b.toml\", \"users/\", \"a.toml\"]";
+        assert_eq!(
+            fake.log(),
+            [
+                "check a.toml",
+                "check collection.toml",
+                collection,
+                "write a.toml: name \"A\"",
+            ]
+        );
+        assert!(c.warnings.is_empty());
+
+        // A reference is written as it is; so is an auth that did not
+        // change, whatever its file has.
+        commands
+            .save_edited_request(
+                &mut c,
+                "b.toml",
+                with_auth("B", bearer("{{api_key}}")),
+                &keychain,
+            )
+            .unwrap();
+        commands
+            .save_request(&mut c, "a.toml", with_auth("A", bearer("by-hand")))
+            .unwrap();
+        fake.log();
+        let mut edited = with_auth("A", bearer("by-hand"));
+        edited.url = "https://a.test".into();
+        commands
+            .save_edited_request(&mut c, "a.toml", edited, &keychain)
+            .unwrap();
+        assert_eq!(c.request("a.toml").unwrap().auth, bearer("by-hand"));
+        assert_eq!(all(&keychain), ["token_2 = s3cr3t"]);
+        assert_eq!(fake.log(), ["write a.toml: name \"A\""]);
+    }
+
+    #[test]
+    fn credentials_are_named_after_their_field_and_kept_as_they_are_sent() {
+        let (fake, mut c) = setup();
+        let keychain = MemoryKeychain::default();
+        let commands = Commands::new(&fake, &fake);
+        let mut create = |name: &str, auth: Auth| {
+            let path = commands
+                .create_edited_request(&mut c, "users/", with_auth(name, auth), &keychain)
+                .unwrap();
+            c.request(&path).unwrap().auth.clone()
+        };
+        let basic = |password: &str| Auth::Basic {
+            username: "ada".into(),
+            password: Sensitive::new(password),
+        };
+        let key = |value: &str| Auth::ApiKey {
+            name: "X-Api-Key".into(),
+            value: Sensitive::new(value),
+            location: crate::model::ApiKeyLocation::Header,
+        };
+        assert_eq!(create("P", basic("!!!")), basic("{{password}}"));
+        assert_eq!(create("Q", basic(r"a\{{b}}")), basic("{{password_2}}"));
+        assert_eq!(create("K", key("k3y")), key("{{x_api_key}}"));
+        assert_eq!(
+            create("M", key("k3y-{{password}}")),
+            key("{{x_api_key_2}}{{password}}")
+        );
+        assert_eq!(create("N", bearer("")), bearer(""));
+        assert_eq!(create("I", Auth::Inherit), Auth::Inherit);
+        assert_eq!(
+            all(&keychain),
+            [
+                "password = !!!",
+                "password_2 = a{{b}}",
+                "x_api_key = k3y",
+                "x_api_key_2 = k3y-",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_value_the_keychain_has_is_not_replaced() {
+        let (fake, mut c) = setup();
+        let keychain = MemoryKeychain::default();
+        // Declared in another branch of the same repo.
+        let key = SecretKey {
+            collection: &c.file.id.clone(),
+            environment: None,
+            name: "token",
+        };
+        keychain.set(&key, &Sensitive::new("theirs")).unwrap();
+        let commands = Commands::new(&fake, &fake);
+        for (path, token, name) in [
+            ("a.toml", "mine", "{{token_2}}"),
+            ("b.toml", "theirs", "{{token}}"),
+        ] {
+            commands
+                .save_edited_request(&mut c, path, with_auth("A", bearer(token)), &keychain)
+                .unwrap();
+            assert_eq!(c.request(path).unwrap().auth, bearer(name));
+        }
+        assert_eq!(all(&keychain), ["token = theirs", "token_2 = mine"]);
+    }
+
+    #[test]
+    fn a_folder_and_the_collection_get_an_auth() {
+        let (fake, mut c) = setup();
+        let keychain = MemoryKeychain::default();
+        let commands = Commands::new(&fake, &fake);
+        let none = Auth::Inherit;
+        commands
+            .save_auth(&mut c, "users/admin/", &none, bearer("one"), &keychain)
+            .unwrap();
+        assert_eq!(folder(&c, "users/admin").file.auth, bearer("{{token}}"));
+        commands
+            .save_auth(&mut c, "", &Auth::None, bearer("two"), &keychain)
+            .unwrap();
+        assert_eq!(c.file.auth, bearer("{{token_2}}"));
+        assert_eq!(all(&keychain), ["token = one", "token_2 = two"]);
+        // The collection has nothing to inherit from.
+        let was = c.file.auth.clone();
+        commands
+            .save_auth(&mut c, "", &was, Auth::Inherit, &keychain)
+            .unwrap();
+        assert_eq!(c.file.auth, Auth::None);
+        // Someone else set another auth since the editor opened.
+        fake.log();
+        assert!(matches!(
+            commands.save_auth(&mut c, "users/admin", &none, Auth::None, &keychain),
+            Err(CommandError::Conflict { path }) if path == "users/admin/folder.toml"
+        ));
+        assert!(fake.log().is_empty());
+    }
+
+    #[test]
+    fn a_credential_is_kept_only_if_its_files_can_be_written() {
+        for changed in ["a.toml", COLLECTION_FILE] {
+            let (fake, mut c) = setup();
+            fake.file(changed, Revision::of(b"theirs"));
+            let keychain = MemoryKeychain::default();
+            let result = Commands::new(&fake, &fake).save_edited_request(
+                &mut c,
+                "a.toml",
+                with_auth("A", bearer("s3cr3t")),
+                &keychain,
+            );
+            assert!(matches!(result, Err(CommandError::Conflict { path }) if path == changed));
+            assert!(all(&keychain).is_empty());
+        }
+        let (fake, mut c) = setup();
+        let keychain = MemoryKeychain {
+            fail: Some("locked".into()),
+            ..MemoryKeychain::default()
+        };
+        let result = Commands::new(&fake, &fake).save_edited_request(
+            &mut c,
+            "a.toml",
+            with_auth("A", bearer("s3cr3t")),
+            &keychain,
+        );
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains("locked") && !message.contains("s3cr3t"));
+        assert!(!fake.log().iter().any(|line| line.starts_with("write")));
+    }
 }

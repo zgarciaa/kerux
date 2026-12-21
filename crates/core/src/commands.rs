@@ -1,7 +1,9 @@
 //! Commands that change a collection: save, create, rename, move, reorder
 //! and delete requests and folders (Phase 1, milestone 6), save
 //! environments, set secrets (milestone 11), and create a whole collection
-//! from an import (milestone 18). Each one writes
+//! from an import (milestone 18). What an editor saves goes through the
+//! commands that keep its credentials out of the files (Phase 2, milestone
+//! 8). Each one writes
 //! through a [`Storage`] and keeps the in-memory [`Collection`] in step with
 //! the disk, so the GUI and the CLI share one implementation of the spec's
 //! rules: file names from the slug rule, `order` lists
@@ -29,6 +31,7 @@
 //! (Phase 2, milestone 5).
 
 mod create;
+mod credentials;
 
 use std::fmt;
 use std::path::Path;
