@@ -32,7 +32,7 @@ const SETTLE: Duration = Duration::from_millis(500);
 const THEMES: [&str; 2] = ["light", "dark"];
 
 /// A screen, and the ops that lead to it from the one before.
-const SCREENS: [(&str, &[(&str, &str)]); 6] = [
+const SCREENS: [(&str, &[(&str, &str)]); 8] = [
     ("empty", &[]),
     (
         "response",
@@ -59,6 +59,20 @@ const SCREENS: [(&str, &[(&str, &str)]); 6] = [
     (
         "body-multipart",
         &[("request", "users/upload-report.toml"), ("section", "body")],
+    ),
+    (
+        "auth-inherit",
+        &[
+            ("request", "admin/update-settings.toml"),
+            ("section", "auth"),
+        ],
+    ),
+    (
+        "auth-api-key",
+        &[
+            ("request", "admin/upload-archive.toml"),
+            ("section", "auth"),
+        ],
     ),
 ];
 
