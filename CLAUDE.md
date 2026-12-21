@@ -162,7 +162,7 @@ Milestone 8 (auth tab) in progress 2026-12-21, code done on branch
 fields, `AuthPlace`: what `inherit` means here), one `AuthEditor` in the
 request's Auth section and in the "Auth…" dialog of folders and the
 collection; a credential typed as text becomes a secret of the collection
-on save (Q36 proposed; `Commands::save_edited_request`,
+on save (Q36; `Commands::save_edited_request`,
 `create_edited_request`, `save_auth`), "Set value…" sets a declared one;
 tests use a keychain in memory. Still to do: WSLg.
 
