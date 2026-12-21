@@ -20,7 +20,8 @@ use std::fmt;
 use std::path::Path;
 
 use crate::model::{
-    Auth, Collection, CollectionId, Request, SecretRef, Variable, VariableDecls, Variables,
+    Auth, Collection, CollectionId, Folder, Item, Request, SecretRef, Variable, VariableDecls,
+    Variables,
 };
 
 pub use resolve::{
@@ -150,6 +151,33 @@ impl<'a> Scope<'a> {
     /// does not inherit, or the collection's.
     pub fn for_request(&self, path: &str) -> Option<(Scope<'a>, &'a Request)> {
         let (folders, request) = self.collection.request_with_folders(path)?;
+        Some((self.inside(&folders, Some(&request.variables)), request))
+    }
+
+    /// This run's scope narrowed to the folder at `path` (`users/admin`,
+    /// with or without a `/` at the end), for editing its auth: its
+    /// variables and those of the folders it is in, and the auth that
+    /// `inherit` in its file means.
+    pub fn for_folder(&self, path: &str) -> Option<Scope<'a>> {
+        let mut items = &self.collection.items;
+        let mut folders = Vec::new();
+        for part in path.trim_end_matches('/').split('/') {
+            let folder = items.iter().find_map(|item| match item {
+                Item::Folder(folder) if folder.dir_name == part => Some(folder),
+                _ => None,
+            })?;
+            folders.push(folder);
+            items = &folder.items;
+        }
+        let above = self.inside(&folders[..folders.len() - 1], None);
+        Some(Scope {
+            inherited_auth: above.inherited_auth,
+            ..self.inside(&folders, None)
+        })
+    }
+
+    /// The scope inside `folders`, outermost first, and of a request there.
+    fn inside(&self, folders: &[&'a Folder], request: Option<&'a Variables>) -> Scope<'a> {
         let mut prefix = String::new();
         let mut tables = Vec::with_capacity(folders.len());
         let mut inherited_auth = collection_auth(self.collection);
@@ -161,12 +189,11 @@ impl<'a> Scope<'a> {
                 inherited_auth = (Source::Folder(prefix.clone()), &folder.file.auth);
             }
         }
-        let scope = Scope {
-            layers: self.chain(&tables, Some(&request.variables)),
+        Scope {
+            layers: self.chain(&tables, request),
             inherited_auth,
             ..self.clone()
-        };
-        Some((scope, request))
+        }
     }
 
     /// The auth a request set to `inherit` sends, and where it is set: a

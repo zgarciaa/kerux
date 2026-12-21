@@ -226,12 +226,7 @@ pub fn path_problem(path: &str) -> Option<&'static str> {
 /// variable. An empty one is no credential. `file` is the path in the
 /// collection of the file that holds `auth`.
 pub fn auth_warning(file: &str, auth: &Auth) -> Option<Warning> {
-    let (field, value) = match auth {
-        Auth::Inherit | Auth::None => return None,
-        Auth::Bearer { token } => ("token", token),
-        Auth::Basic { password, .. } => ("password", password),
-        Auth::ApiKey { value, .. } => ("value", value),
-    };
+    let (field, value) = auth.credential()?;
     let has_variable = vars::parse(value.expose())
         .iter()
         .any(|(_, piece)| matches!(piece, Piece::Variable(_)));
