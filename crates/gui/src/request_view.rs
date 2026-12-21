@@ -1,11 +1,11 @@
 //! The request view, the content of a tab: the request editor (method, URL,
-//! Send / Cancel, the params, headers and body) over the response pane.
+//! Send / Cancel, the params, headers, body and auth) over the response pane.
 //!
 //! The editor holds the whole request and edits it through
 //! `kerux_core::view::editor`: typing in the URL fills the params table, and
 //! editing the table writes the URL again. `{{variables}}` are marked in
 //! every input, those that do not resolve in red. The Body section is in
-//! [`body`].
+//! [`body`], the Auth section in [`crate::auth_editor`].
 //!
 //! Send hands the request to the `HttpClient` (the engine thread in the app)
 //! and awaits its handle in a foreground task, so the UI thread never waits
@@ -35,10 +35,12 @@ use gpui_kit::{
 };
 use kerux_core::app::Draft;
 use kerux_core::model::{Method, Request};
+use kerux_core::view::auth::{EditorPlace, Kind as AuthKind};
 use kerux_core::view::editor::{self, Edit, Resolvable, Rows, editor_url};
 use kerux_core::view::json::{Formatter, Layout, LineIndex, Step};
 use kerux_core::{Canceller, HttpClient, HttpError, PreparedRequest, Response};
 
+use crate::auth_editor::{AuthChanged, AuthEditor, Owner, SetSecret};
 use crate::response_viewer::{BENCH_SCROLL_STEPS, Viewer};
 use crate::split::{DragEditor, Layout as SplitLayout, editor_handle};
 use crate::{Cancel, Send, bench};
@@ -138,10 +140,16 @@ pub(crate) enum Section {
     Params,
     Headers,
     Body,
+    Auth,
 }
 
 impl Section {
-    const ALL: [Section; 3] = [Section::Params, Section::Headers, Section::Body];
+    const ALL: [Section; 4] = [
+        Section::Params,
+        Section::Headers,
+        Section::Body,
+        Section::Auth,
+    ];
 }
 
 /// The inputs of one row of a key / value table.
@@ -179,8 +187,8 @@ impl Render for DraggedRow {
 /// and the response pane.
 pub struct RequestView {
     focus_handle: FocusHandle,
-    /// What the editor shows, whole: what it does not edit yet (auth,
-    /// asserts) comes from the file and goes back to it.
+    /// What the editor shows, whole: what it does not edit yet
+    /// (asserts) comes from the file and goes back to it.
     request: Request,
     method: Entity<SelectState<Vec<SharedString>>>,
     url: Entity<InputState>,
@@ -192,8 +200,11 @@ pub struct RequestView {
     /// The parts of a multipart body.
     parts: Vec<RowInputs>,
     body: body::BodyEditor,
-    /// The variables that resolve where the request is, for highlighting.
-    resolvable: Arc<Resolvable>,
+    /// Made the first time the Auth section shows.
+    auth: Option<(Entity<AuthEditor>, [Subscription; 2])>,
+    /// The variables that resolve where the request is, for highlighting,
+    /// and the auth it inherits.
+    place: Arc<EditorPlace>,
     client: Arc<dyn HttpClient>,
     split: Entity<SplitLayout>,
     state: RequestState,
@@ -265,7 +276,8 @@ impl RequestView {
             form: Vec::new(),
             parts: Vec::new(),
             body,
-            resolvable: Arc::default(),
+            auth: None,
+            place: Arc::default(),
             client,
             split,
             state: RequestState::Idle,
@@ -326,17 +338,55 @@ impl RequestView {
         self.sync_rows(Rows::Headers, window, cx);
         self.body.forget_kept();
         self.sync_body(window, cx);
+        if let Some((editor, _)) = &self.auth {
+            let auth = &self.request.auth;
+            editor.update(cx, |editor, cx| editor.set_auth(auth, window, cx));
+        }
         cx.notify();
     }
 
-    /// The variables that resolve where the request is changed: the
-    /// collection loaded.
-    pub(crate) fn set_resolvable(&mut self, resolvable: Arc<Resolvable>, cx: &mut Context<Self>) {
-        if self.resolvable == resolvable {
+    /// The variables that resolve where the request is, or the auth it
+    /// inherits, changed: the collection loaded.
+    pub(crate) fn set_place(
+        &mut self,
+        place: Arc<EditorPlace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.place == place {
             return;
         }
-        self.resolvable = resolvable;
+        self.place = place.clone();
         self.highlight_all(cx);
+        if let Some((editor, _)) = &self.auth {
+            editor.update(cx, |editor, cx| editor.set_place(place, window, cx));
+        }
+    }
+
+    /// The Auth section, made on its first frame.
+    fn show_auth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.section != Section::Auth || self.auth.is_some() {
+            return;
+        }
+        let (auth, place) = (self.request.auth.clone(), self.place.clone());
+        let editor = cx.new(|cx| AuthEditor::new(Owner::Request, auth, place, window, cx));
+        let subscriptions = [
+            cx.subscribe(&editor, |this, editor, _: &AuthChanged, cx| {
+                let auth = editor.read(cx).auth().clone();
+                editor::apply(&mut this.request, Edit::Auth(auth));
+                cx.notify();
+            }),
+            cx.subscribe(&editor, |_, _, secret: &SetSecret, cx| {
+                cx.emit(secret.clone());
+            }),
+        ];
+        self.auth = Some((editor, subscriptions));
+    }
+
+    /// The Auth section's editor, once it showed, for tests.
+    #[cfg(test)]
+    pub(crate) fn auth_editor(&self) -> Option<&Entity<AuthEditor>> {
+        self.auth.as_ref().map(|(editor, _)| editor)
     }
 
     /// The collection folder, which picked files are written relative to;
@@ -364,34 +414,8 @@ impl RequestView {
         cx.notify();
     }
 
-    /// Marks the variables in `input`: those that resolve and those that do
-    /// not.
     fn highlight(&self, input: &Entity<InputState>, cx: &mut App) {
-        let theme = cx.theme();
-        let resolved = HighlightStyle {
-            color: Some(theme.cyan),
-            ..HighlightStyle::default()
-        };
-        let unresolved = HighlightStyle {
-            color: Some(theme.red),
-            underline: Some(UnderlineStyle {
-                thickness: px(1.),
-                color: Some(theme.red),
-                wavy: true,
-            }),
-            ..HighlightStyle::default()
-        };
-        let text = input.read(cx).value();
-        let decorations = self
-            .resolvable
-            .spans(&text)
-            .into_iter()
-            .map(|span| {
-                let style = if span.resolved { resolved } else { unresolved };
-                TextDecoration::new(span.range, style)
-            })
-            .collect();
-        input.update(cx, |input, cx| input.set_decorations(decorations, cx));
+        mark_variables(input, &self.place.resolvable, cx);
     }
 
     /// The inputs of a table follow its rows: one pair per row, each showing
@@ -581,6 +605,10 @@ impl RequestView {
         } else {
             format!("Body ({})", kind.label())
         };
+        let auth = match AuthKind::of(&self.request.auth) {
+            AuthKind::Inherit => "Auth".to_owned(),
+            kind => format!("Auth ({})", kind.label()),
+        };
         let tabs = TabBar::new("sections")
             .underline()
             .small()
@@ -608,6 +636,11 @@ impl RequestView {
                 Tab::new()
                     .label(body)
                     .prefix(div().debug_selector(|| "section-body".into())),
+            )
+            .child(
+                Tab::new()
+                    .label(auth)
+                    .prefix(div().debug_selector(|| "section-auth".into())),
             );
         let section = match self.section {
             Section::Params | Section::Headers => div()
@@ -626,6 +659,14 @@ impl RequestView {
                 ))
                 .into_any_element(),
             Section::Body => self.render_body(cx).into_any_element(),
+            Section::Auth => div()
+                .id("auth")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .pt_2()
+                .children(self.auth.as_ref().map(|(editor, _)| editor.clone()))
+                .into_any_element(),
         };
         div()
             .flex()
@@ -1039,6 +1080,34 @@ fn method_items(method: &str) -> (Vec<SharedString>, IndexPath) {
     (items, IndexPath::default().row(row))
 }
 
+/// Marks the variables in `input`: those that resolve and those that do not.
+pub(crate) fn mark_variables(input: &Entity<InputState>, resolvable: &Resolvable, cx: &mut App) {
+    let theme = cx.theme();
+    let resolved = HighlightStyle {
+        color: Some(theme.cyan),
+        ..HighlightStyle::default()
+    };
+    let unresolved = HighlightStyle {
+        color: Some(theme.red),
+        underline: Some(UnderlineStyle {
+            thickness: px(1.),
+            color: Some(theme.red),
+            wavy: true,
+        }),
+        ..HighlightStyle::default()
+    };
+    let text = input.read(cx).value();
+    let decorations = resolvable
+        .spans(&text)
+        .into_iter()
+        .map(|span| {
+            let style = if span.resolved { resolved } else { unresolved };
+            TextDecoration::new(span.range, style)
+        })
+        .collect();
+    input.update(cx, |input, cx| input.set_decorations(decorations, cx));
+}
+
 /// Dispatches `Send` on the request view's element, so it reaches `on_send`
 /// even when nothing inside the view has focus. Deferred, because the handler
 /// updates the view and the caller may be updating it already.
@@ -1060,6 +1129,7 @@ fn dispatch(
 }
 
 impl EventEmitter<SendRequested> for RequestView {}
+impl EventEmitter<SetSecret> for RequestView {}
 
 impl Focusable for RequestView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -1070,6 +1140,7 @@ impl Focusable for RequestView {
 impl Render for RequestView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.bench_scroll_step(window);
+        self.show_auth(window, cx);
         let ratio = relative(self.split.read(cx).editor_ratio);
         let theme = cx.theme();
         let focus_handle = self.focus_handle.clone();
