@@ -36,8 +36,8 @@ keybindings (the table is fixed in v0.1); search inside a response.
 | 4 | [Collection tree](m04-tree.md) | M | gui, core | Done 2026-12-15 |
 | 5 | [Editing the tree](m05-tree-edit.md) | M | gui | Done 2026-12-15 |
 | 6 | [Request editor: URL, params, headers](m06-request-editor.md) | M | gui, core | Done 2026-12-16 |
-| 7 | [Body editor](m07-body-editor.md) | M | gui | In progress (measurements pending) |
-| 8 | [Auth tab](m08-auth-tab.md) | S | gui | Proposed |
+| 7 | [Body editor](m07-body-editor.md) | M | gui | In progress (WSLg pending) |
+| 8 | [Auth tab](m08-auth-tab.md) | S | gui, core | In progress (WSLg pending) |
 | 9 | [Environments](m09-environments.md) | M | gui, core | Proposed |
 | 10 | [Send, status and response tabs](m10-send-response.md) | M | gui | Proposed |
 | 11 | [JSON viewer with folding](m11-json-viewer.md) | M | gui, core | Proposed |
