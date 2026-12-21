@@ -12,7 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use kerux_core::app::{Settings, State};
-use kerux_core::model::Param;
+use kerux_core::model::{ApiKeyLocation, Auth, Param};
 use serde::de::DeserializeOwned;
 
 use crate::history::create_private;
@@ -120,6 +120,7 @@ fn state_text(state: &State) -> String {
         );
         rows(&mut out, "query", &tab.query);
         rows(&mut out, "headers", &tab.headers);
+        auth(&mut out, &tab.auth);
         if let Some(request) = &tab.request {
             let _ = writeln!(out, "request = {}", basic(request));
         }
@@ -145,6 +146,37 @@ fn rows(out: &mut String, key: &str, rows: &[Param]) {
         })
         .collect();
     let _ = writeln!(out, "{key} = [{}]", rows.join(", "));
+}
+
+/// `auth = { type = "…", … }`, with the fields of a request file; nothing for
+/// an inherited one.
+fn auth(out: &mut String, auth: &Auth) {
+    let fields = match auth {
+        Auth::Inherit => return,
+        Auth::None => "type = \"none\"".to_owned(),
+        Auth::Bearer { token } => format!("type = \"bearer\", token = {}", basic(token.expose())),
+        Auth::Basic { username, password } => format!(
+            "type = \"basic\", username = {}, password = {}",
+            basic(username),
+            basic(password.expose())
+        ),
+        Auth::ApiKey {
+            name,
+            value,
+            location,
+        } => {
+            let place = match location {
+                ApiKeyLocation::Header => "header",
+                ApiKeyLocation::Query => "query",
+            };
+            format!(
+                "type = \"api_key\", name = {}, value = {}, in = \"{place}\"",
+                basic(name),
+                basic(value.expose())
+            )
+        }
+    };
+    let _ = writeln!(out, "auth = {{ {fields} }}");
 }
 
 fn error(path: &Path, why: impl fmt::Display) -> AppFileError {
@@ -190,6 +222,7 @@ fn save(path: &Path, text: &str) -> Result<(), AppFileError> {
 #[cfg(test)]
 mod tests {
     use kerux_core::app::{Draft, ThemeChoice};
+    use kerux_core::model::Sensitive;
 
     use super::*;
 
@@ -224,6 +257,10 @@ mod tests {
             "theme = \"dark\"\nfont_size = 16\n"
         );
 
+        let with_auth = |auth| Draft {
+            auth,
+            ..Draft::new("GET", "{{base}}")
+        };
         let state = State {
             last_collection: Some(r#"C:\apis\"one""#.into()),
             recent_collections: vec![r#"C:\apis\"one""#.into(), "/srv/two".into()],
@@ -231,6 +268,19 @@ mod tests {
             editor_ratio: 0.333,
             active_tab: 1,
             tabs: vec![
+                with_auth(Auth::None),
+                with_auth(Auth::Bearer {
+                    token: Sensitive::new("{{token}}"),
+                }),
+                with_auth(Auth::Basic {
+                    username: "{{user}}".into(),
+                    password: Sensitive::default(),
+                }),
+                with_auth(Auth::ApiKey {
+                    name: "X-\"Key\"".into(),
+                    value: Sensitive::new("{{key}}"),
+                    location: ApiKeyLocation::Query,
+                }),
                 Draft::new("GET", "{{base}}/users?q=ñ"),
                 Draft::new("POST", "line\nbreak"),
                 Draft {
