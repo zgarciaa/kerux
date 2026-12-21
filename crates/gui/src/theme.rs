@@ -413,10 +413,22 @@ mod tests {
                 let line = over(code.editor_active_line.expect("set"), editor);
                 for (on, under) in [("editor", editor), ("active line", line)] {
                     let tokens = [
-                        "property", "attribute", "tag", "string", "string.escape",
-                        "string.special", "number", "boolean", "constant",
-                        "keyword", "type", "operator", "punctuation", "comment",
-                        "embedded", "label",
+                        "property",
+                        "attribute",
+                        "tag",
+                        "string",
+                        "string.escape",
+                        "string.special",
+                        "number",
+                        "boolean",
+                        "constant",
+                        "keyword",
+                        "type",
+                        "operator",
+                        "punctuation",
+                        "comment",
+                        "embedded",
+                        "label",
                     ];
                     for name in tokens {
                         let color = code.syntax.style(name).and_then(|s| s.color);
