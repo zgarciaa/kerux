@@ -18,7 +18,8 @@ Edit every body type. Done when:
 
 ## Results
 
-Code done 2026-12-17; the timing rows below are still to be measured.
+Code done 2026-12-17, timings measured on Windows 2026-12-21; WSLg is
+still to be measured.
 
 - **Types**: the selector offers the spec's types (no body, JSON, XML,
   text, form URL-encoded, multipart form, file): the goal's "raw" is XML
@@ -71,13 +72,14 @@ Code done 2026-12-17; the timing rows below are still to be measured.
 |---|---|---|---|
 | Idle private, 500 requests, 30 s | ≤ 60 | 18.7–18.9 | 18.8 |
 | GUI binary | < 40 | 28.4 | 29.3 |
-| Key to frame, p95, 1 MB JSON body | < 16 ms | — | _pending_ |
-| Longest frame, opening / scrolling the tree | < 16 ms | 2.3–3.1 / 3.0–4.1 ms | _pending_ |
-| First frame, median of 20, collection reopened | < 300 ms | 357–484 ms | _pending_ |
+| Key to frame, p95, 1 MB JSON body | < 16 ms | — | 2.5–2.9 ms |
+| Longest frame, opening / scrolling the tree | < 16 ms | 2.3–3.1 / 3.0–4.1 ms | 3.8 / 2.9 ms |
+| First frame, median of 20, collection reopened, three rounds | < 300 ms | **343, 350, 359.5 ms** | **351.5, 356, 360 ms** |
 
-The binary grows 0.9 MiB with the grammars and the editor. The timings
-are measured again on an idle machine, against the milestone 6 binary
-in turns, as milestone 6 did; WSLg is still to be measured.
+The binary grows 0.9 MiB with the grammars and the editor. Startup
+was measured against the milestone 6 binary in turns, on an idle machine:
+both are over the line, as before, and the difference (0.5 to 8.5 ms a
+round) is close to the spread between rounds.
 
 Not done: `{{variables}}` are not marked in the body editor (the URL and
 the tables mark them); a text or file body's `content_type` and a part's

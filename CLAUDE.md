@@ -155,8 +155,16 @@ each kind until save, `check_json`, `format_json` keeping tokens and
 Body section (`crates/gui/src/request_view/body.rs`) with gpui-component's
 code editor, Tree-sitter highlighting (gpui-kit `tree-sitter` feature,
 `tree-sitter-xml` registered in `init`), palette colors for the editor,
-file picker; bench ops `section`, `body`, `type`. Still to do: the timing
-measurements (typing, frames, startup vs the milestone 6 binary) and WSLg.
+file picker; bench ops `section`, `body`, `type`. Timings measured
+on Windows 2026-12-21 (typing p95 2.5–2.9 ms); still to do: WSLg.
+Milestone 8 (auth tab) in progress 2026-12-21, code done on branch
+`phase2-m08-auth-tab` (on top of 7's): `kerux_core::view::auth` (kinds,
+fields, `AuthPlace`: what `inherit` means here), one `AuthEditor` in the
+request's Auth section and in the "Auth…" dialog of folders and the
+collection; a credential typed as text becomes a secret of the collection
+on save (Q36 proposed; `Commands::save_edited_request`,
+`create_edited_request`, `save_auth`), "Set value…" sets a declared one;
+tests use a keychain in memory. Still to do: WSLg.
 
 ## Hard rules
 
