@@ -12,6 +12,9 @@
 //! collection; this view adds the prompts and the drag feedback. A command
 //! that fails (a file changed on disk: a conflict) shows why, and the
 //! collection loads again from disk.
+//!
+//! The auth of a folder and of the collection is set in a dialog, from
+//! their menus (milestone 8).
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -38,11 +41,14 @@ use gpui_kit::{
     WeakEntity, Window, div, px, uniform_list,
 };
 use kerux_core::commands::{CommandError, Commands};
-use kerux_core::model::{Collection, EntryKind, Request};
+use kerux_core::model::{Auth, Collection, EntryKind, Item, Request, Variables};
+use kerux_core::vars::{Keychain, Scope};
+use kerux_core::view::auth::EditorPlace;
 use kerux_core::view::tree::{Destination, Move, NodeKind, Place, Tree};
 use kerux_core::{OpenError, Storage, Trash};
 use kerux_storage::Watcher;
 
+use crate::auth_editor::{AuthEditor, Owner, SetSecret};
 use crate::signal::Signal;
 use crate::store::Store;
 use crate::{
@@ -85,9 +91,9 @@ pub(crate) enum Edited {
     /// A new request, at `path`; `from_tab` when it is the active tab's
     /// request, saved.
     NewRequest { path: String, from_tab: bool },
-    /// The request at `path` was saved.
-    Saved { path: String },
-    /// A new folder, or a reorder: no tab changes.
+    /// The request at `path` was saved from its tab, which showed `sent`.
+    Saved { path: String, sent: Box<Request> },
+    /// A new folder, a reorder, an auth or a secret: no tab changes.
     Other,
     /// The request or folder at `from` is now at `to`; `before`: the
     /// collection before the edit.
@@ -130,6 +136,15 @@ pub(crate) enum Edit {
     Delete {
         path: String,
     },
+    /// The auth of the folder `dir` (`""`: of the collection), which was
+    /// `was` when its editor opened.
+    Auth {
+        dir: String,
+        was: Auth,
+        auth: Auth,
+    },
+    /// The value of a secret, in the keychain.
+    SetSecret(SetSecret),
 }
 
 impl Edit {
@@ -138,6 +153,7 @@ impl Edit {
     fn run(
         &self,
         commands: Commands<'_>,
+        keychain: &dyn Keychain,
         collection: &mut Collection,
     ) -> Result<Option<String>, CommandError> {
         let path = match self {
@@ -149,17 +165,33 @@ impl Edit {
                     },
                     None => Request::new(name.clone()),
                 };
-                commands.create_request(collection, dir, request, None)
+                commands.create_edited_request(collection, dir, request, keychain)
             }
             Edit::Save { path, request } => {
                 return commands
-                    .save_request(collection, path, (**request).clone())
+                    .save_edited_request(collection, path, (**request).clone(), keychain)
                     .map(|()| None);
             }
             Edit::NewFolder { dir, name } => commands.create_folder(collection, dir, name, None),
             Edit::Rename { path, name } => commands.rename(collection, path, name),
             Edit::Move { path, to } => commands.move_to(collection, path, &to.dir, to.index),
             Edit::Delete { path } => return commands.delete(collection, path).map(|()| None),
+            Edit::Auth { dir, was, auth } => {
+                return commands
+                    .save_auth(collection, dir, was, auth.clone(), keychain)
+                    .map(|()| None);
+            }
+            Edit::SetSecret(secret) => {
+                return commands
+                    .set_secret(
+                        collection,
+                        secret.environment.as_deref(),
+                        &secret.name,
+                        &secret.value,
+                        keychain,
+                    )
+                    .map(|()| None);
+            }
         }?;
         Ok(Some(path.trim_end_matches('/').to_owned()))
     }
@@ -261,6 +293,14 @@ impl Preload {
     }
 }
 
+/// What the commands on a collection write through.
+#[derive(Clone)]
+pub(crate) struct Services {
+    pub storage: Arc<dyn Storage>,
+    pub trash: Arc<dyn Trash>,
+    pub keychain: Arc<dyn Keychain>,
+}
+
 /// The collection on screen.
 struct Opened {
     folder: String,
@@ -273,8 +313,7 @@ struct Opened {
 }
 
 pub(crate) struct CollectionView {
-    storage: Arc<dyn Storage>,
-    trash: Arc<dyn Trash>,
+    services: Services,
     store: Entity<Store>,
     focus_handle: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -298,15 +337,9 @@ pub(crate) struct CollectionView {
 impl EventEmitter<CollectionEvent> for CollectionView {}
 
 impl CollectionView {
-    pub(crate) fn new(
-        storage: Arc<dyn Storage>,
-        trash: Arc<dyn Trash>,
-        store: Entity<Store>,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub(crate) fn new(services: Services, store: Entity<Store>, cx: &mut Context<Self>) -> Self {
         CollectionView {
-            storage,
-            trash,
+            services,
             store,
             focus_handle: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
@@ -407,7 +440,7 @@ impl CollectionView {
         if why != Load::Reload {
             self.opening = Some(folder.clone());
         }
-        let storage = self.storage.clone();
+        let storage = self.services.storage.clone();
         self.load = Some(cx.spawn(async move |this, cx| {
             let path = PathBuf::from(&folder);
             let result = cx
@@ -589,13 +622,17 @@ impl CollectionView {
         };
         let folder = open.folder.clone();
         let before = open.collection.clone();
-        let storage = self.storage.clone();
-        let trash = self.trash.clone();
+        let Services {
+            storage,
+            trash,
+            keychain,
+        } = self.services.clone();
         self.editing = Some(cx.spawn(async move |this, cx| {
             let (before, after, edit, result) = cx
                 .background_spawn(async move {
                     let mut after = before.clone();
-                    let result = edit.run(Commands::new(&*storage, &*trash), &mut after);
+                    let result =
+                        edit.run(Commands::new(&*storage, &*trash), &*keychain, &mut after);
                     (before, after, edit, result)
                 })
                 .await;
@@ -630,6 +667,10 @@ impl CollectionView {
                         "{path} changed on disk since it was loaded: nothing was overwritten. \
                          The collection was loaded again; try once more."
                     ),
+                    CommandError::Keychain { message } => format!(
+                        "The keychain did not keep the credential, so nothing was saved: \
+                         {message}. A {{{{variable}}}} in its place needs no keychain."
+                    ),
                     err => format!("{err}. The collection was loaded again."),
                 };
                 cx.emit(CollectionEvent::Failed(why));
@@ -656,7 +697,10 @@ impl CollectionView {
                 path,
                 from_tab: request.is_some(),
             },
-            (Edit::Save { path, .. }, _) => Edited::Saved { path: path.clone() },
+            (Edit::Save { path, request }, _) => Edited::Saved {
+                path: path.clone(),
+                sent: request.clone(),
+            },
             (Edit::Rename { path: from, .. } | Edit::Move { path: from, .. }, Some(to))
                 if from.trim_end_matches('/') != to =>
             {
@@ -896,6 +940,88 @@ impl CollectionView {
                     true
                 })
         });
+    }
+
+    /// Edits the auth of the folder at `dir`, or of the collection (`""`), in
+    /// a dialog. Returns the dialog's editor.
+    pub(crate) fn edit_auth(
+        &mut self,
+        dir: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<AuthEditor>> {
+        let open = self.open.as_ref()?;
+        let collection = &open.collection;
+        let cli = Variables::default();
+        // No environment can be chosen yet (milestone 9).
+        let scope = Scope::new(collection, None, &cli).ok()?;
+        let (owner, name, was, scope) = if dir.is_empty() {
+            let file = &collection.file;
+            (Owner::Collection, &file.name, &file.auth, scope)
+        } else {
+            let Some(Item::Folder(folder)) = collection.item(dir) else {
+                return None;
+            };
+            let scope = scope.for_folder(dir)?;
+            let name = folder.file.name.as_ref().unwrap_or(&folder.dir_name);
+            (Owner::Folder, name, &folder.file.auth, scope)
+        };
+        let place = Arc::new(EditorPlace::new(&scope, collection));
+        let title: SharedString = format!("Auth of “{name}”").into();
+        let (was, dir) = (was.clone(), dir.to_owned());
+        let editor = cx.new(|cx| AuthEditor::new(owner, was.clone(), place, window, cx));
+        cx.subscribe(&editor, |this, _, secret: &SetSecret, cx| {
+            this.edit(Edit::SetSecret(secret.clone()), cx);
+        })
+        .detach();
+        let this = cx.entity().downgrade();
+        let save: Submit = {
+            let editor = editor.clone();
+            Rc::new(move |_, cx| {
+                let auth = editor.read(cx).auth().clone();
+                if auth != was {
+                    let edit = Edit::Auth {
+                        dir: dir.clone(),
+                        was: was.clone(),
+                        auth,
+                    };
+                    let _ = this.update(cx, |this, cx| this.edit(edit, cx));
+                }
+                true
+            })
+        };
+        let shown = editor.clone();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let on_ok = save.clone();
+            let on_click = save.clone();
+            dialog
+                .title(title.clone())
+                .w(px(560.))
+                .child(
+                    div()
+                        .debug_selector(|| "auth-dialog".into())
+                        .child(shown.clone()),
+                )
+                .on_ok(move |_, window, cx| on_ok(window, cx))
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("cancel-auth")
+                                .label("Cancel")
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(div().debug_selector(|| "save-auth".into()).child(
+                            Button::new("save-auth").primary().label("Save").on_click(
+                                move |_, window, cx| {
+                                    if on_click(window, cx) {
+                                        window.close_dialog(cx);
+                                    }
+                                },
+                            ),
+                        )),
+                )
+        });
+        Some(editor)
     }
 
     /// The selected entry's path, for the keys that act on it.
@@ -1146,14 +1272,17 @@ impl CollectionView {
                 .xsmall()
                 .icon(IconName::FolderOpen)
                 .accessibility_label("Collection menu")
-                .tooltip("New request or folder, open a collection")
+                .tooltip("New request or folder, the collection's auth, open a collection")
                 .dropdown_menu(move |menu, _, _| {
                     let open = this.clone();
-                    let mut menu = new_entry_items(menu, &this, "").separator().item(
-                        PopupMenuItem::new("Open folder…").on_click(move |_, _, cx| {
-                            let _ = open.update(cx, |this, cx| this.prompt_open(cx));
-                        }),
-                    );
+                    let mut menu = new_entry_items(menu, &this, "")
+                        .item(auth_item(&this, ""))
+                        .separator()
+                        .item(
+                            PopupMenuItem::new("Open folder…").on_click(move |_, _, cx| {
+                                let _ = open.update(cx, |this, cx| this.prompt_open(cx));
+                            }),
+                        );
                     if !recent.is_empty() {
                         menu = menu.separator().label("Recent");
                     }
@@ -1241,6 +1370,15 @@ fn new_entry_items(menu: PopupMenu, view: &WeakEntity<CollectionView>, dir: &str
         .item(item("New folder…", EntryKind::Folder))
 }
 
+/// "Auth…", of the folder at `dir` or of the collection (`""`).
+fn auth_item(view: &WeakEntity<CollectionView>, dir: &str) -> PopupMenuItem {
+    let view = view.clone();
+    let dir = dir.to_owned();
+    PopupMenuItem::new("Auth…").on_click(move |_, window, cx| {
+        let _ = view.update(cx, |view, cx| view.edit_auth(&dir, window, cx));
+    })
+}
+
 /// The context menu of the row of `path`, in the folder `dir` (its own for
 /// a folder).
 fn row_menu(
@@ -1267,10 +1405,13 @@ fn row_menu(
             let _ = view.update(cx, |view, cx| view.start_rename(&path, window, cx));
         })
     };
-    new_entry_items(menu, view, dir)
-        .separator()
-        .item(rename)
-        .item(delete)
+    let menu = new_entry_items(menu, view, dir);
+    let menu = if dir == path {
+        menu.item(auth_item(view, dir))
+    } else {
+        menu
+    };
+    menu.separator().item(rename).item(delete)
 }
 
 /// The last name of `folder`'s path, for a short label.

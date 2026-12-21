@@ -37,7 +37,7 @@
 //!   that shows the last row (`rows=<n>`).
 //! - `scale <percent> <window>`: draws the window as on a monitor with that
 //!   scale (Windows only; `window` is its handle).
-//! - `section <params|headers|body>`: shows that section of the active tab.
+//! - `section <params|headers|body|auth>`: shows that section of the active tab.
 //! - `body <file>`: shows the file as the active tab's JSON body, in the
 //!   Body section, with the focus in its editor at the start; `bytes=<n>`.
 //! - `type <text>`: types each character of `text` (`a`–`z`, `0`–`9`) through GPUI's key
@@ -513,6 +513,7 @@ fn run_op(op: Op<'_>, target: &Target, cx: &mut App) {
             let section = match op.args {
                 "headers" => Section::Headers,
                 "body" => Section::Body,
+                "auth" => Section::Auth,
                 _ => Section::Params,
             };
             ack_after_next_frame("section");

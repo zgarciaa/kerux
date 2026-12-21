@@ -7,6 +7,7 @@
 //! and the command palette name the same ones; requests go to the engine
 //! thread behind `kerux_core::HttpClient`.
 
+mod auth_editor;
 pub mod bench;
 mod collection_view;
 mod keymap;
@@ -23,13 +24,13 @@ pub use shell::Shell;
 
 use std::sync::Arc;
 
-use collection_view::Preload;
+use collection_view::{Preload, Services};
 use gpui_kit::component::TitleBar;
 use gpui_kit::{
     App, AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions,
     actions, px, size,
 };
-use kerux_storage::{AppFiles, FolderStorage, OsTrash, config_dir};
+use kerux_storage::{AppFiles, FolderStorage, OsKeychain, OsTrash, config_dir};
 use store::Store;
 
 actions!(
@@ -164,8 +165,12 @@ pub fn run() {
                 cx.new(|cx| {
                     Shell::new(
                         client,
-                        storage,
-                        Arc::new(OsTrash),
+                        Services {
+                            storage,
+                            trash: Arc::new(OsTrash),
+                            // Opened on first use: when a secret is saved.
+                            keychain: Arc::new(OsKeychain::new()),
+                        },
                         loaded,
                         preload,
                         window,

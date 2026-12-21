@@ -22,14 +22,16 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
     relative,
 };
+use kerux_core::HttpClient;
 use kerux_core::app::{Draft, FONT_SIZES, Settings, ThemeChoice};
 use kerux_core::model::{Item, Request, Variables};
 use kerux_core::vars::Scope;
-use kerux_core::view::editor::{self, Resolvable};
+use kerux_core::view::auth::EditorPlace;
+use kerux_core::view::editor;
 use kerux_core::view::tabs::{DiskFlag, Linked, Tabs, draft_title};
-use kerux_core::{HttpClient, Storage, Trash};
 
-use crate::collection_view::{CollectionEvent, CollectionView, Edit, Edited, Preload};
+use crate::auth_editor::SetSecret;
+use crate::collection_view::{CollectionEvent, CollectionView, Edit, Edited, Preload, Services};
 use crate::split::{DragSidebar, Layout, sidebar_handle};
 use crate::store::{Loaded, SaveFailed, Store};
 use crate::{
@@ -52,8 +54,9 @@ struct OpenTab {
     view: Entity<RequestView>,
     /// The request of the collection it shows; `None` for a draft.
     linked: Option<Linked>,
-    /// Its title and the saved state follow the method and the URL.
-    _changed: Subscription,
+    /// Its title and the saved state follow the method and the URL, and a
+    /// secret given in it goes to the keychain.
+    _subscriptions: [Subscription; 2],
 }
 
 /// The window's content.
@@ -76,8 +79,7 @@ pub struct Shell {
 impl Shell {
     pub(crate) fn new(
         client: Arc<dyn HttpClient>,
-        storage: Arc<dyn Storage>,
-        trash: Arc<dyn Trash>,
+        services: Services,
         loaded: Loaded,
         preload: Option<Preload>,
         window: &mut Window,
@@ -87,7 +89,7 @@ impl Shell {
         let store = Store::new(loaded, cx);
         let state = store.read(cx).state().clone();
         let layout = cx.new(|_| Layout::new(&state));
-        let collection_view = cx.new(|cx| CollectionView::new(storage, trash, store.clone(), cx));
+        let collection_view = cx.new(|cx| CollectionView::new(services, store.clone(), cx));
 
         let open = state
             .tabs
@@ -214,7 +216,8 @@ impl Shell {
                     }
                 }
             }
-            Edited::NewRequest { .. } | Edited::Saved { .. } | Edited::Other => {}
+            Edited::Saved { path, sent } => self.saved(path, sent, window, cx),
+            Edited::NewRequest { .. } | Edited::Other => {}
         }
         self.reload_tabs(window, cx);
         match edited {
@@ -224,6 +227,28 @@ impl Shell {
             } => self.link_active(path, window, cx),
             Edited::NewRequest { path, .. } => self.open_request(path, true, window, cx),
             _ => {}
+        }
+    }
+
+    /// The request at `path` was saved as its tab sent it: the tab shows the
+    /// file, which has a secret's name where a credential was typed.
+    fn saved(&mut self, path: &str, sent: &Request, window: &mut Window, cx: &mut Context<Self>) {
+        let mut replace = None;
+        if let Some(Item::Request(entry)) = self
+            .collection_view
+            .read(cx)
+            .collection()
+            .and_then(|collection| collection.item(path))
+        {
+            for tab in self.tabs.items_mut() {
+                if let Some(linked) = tab.linked.as_mut().filter(|linked| linked.path == path) {
+                    let shown = linked.saved_as(sent, entry, tab.view.read(cx).request());
+                    replace = shown.map(|request| (tab.view.clone(), request));
+                }
+            }
+        }
+        if let Some((view, request)) = replace {
+            view.update(cx, |view, cx| view.set_request(request, window, cx));
         }
     }
 
@@ -248,7 +273,7 @@ impl Shell {
         tab.linked = Some(linked);
         let view = tab.view.clone();
         view.update(cx, |view, cx| view.set_request(request, window, cx));
-        self.update_resolvables(cx);
+        self.update_places(window, cx);
         self.changed(cx);
     }
 
@@ -330,16 +355,16 @@ impl Shell {
         for (view, request) in replace {
             view.update(cx, |view, cx| view.set_request(request, window, cx));
         }
-        self.update_resolvables(cx);
+        self.update_places(window, cx);
         self.changed(cx);
     }
 
     /// Tells each tab the collection's folder, which picked files are
-    /// relative to, and which variables resolve where its request is: in its
-    /// folders for a linked tab, at the collection's top level for the
-    /// others. No environment can be chosen yet (milestone 9): what only an
+    /// relative to, and which variables resolve where its request is, and the
+    /// auth it inherits: in its folders for a linked tab, at the collection's
+    /// top level for the others. No environment can be chosen yet (milestone 9): what only an
     /// environment defines does not resolve.
-    fn update_resolvables(&mut self, cx: &mut Context<Self>) {
+    fn update_places(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cli = Variables::default();
         let mut updates = Vec::new();
         {
@@ -347,17 +372,24 @@ impl Shell {
                 self.collection_view.read(cx).collection().filter(|_| {
                     self.collection_view.read(cx).folder() == self.links_folder.as_deref()
                 });
-            let scope = collection.and_then(|collection| Scope::new(collection, None, &cli).ok());
-            let top = Arc::new(scope.as_ref().map(Resolvable::new).unwrap_or_default());
+            let scoped = collection.and_then(|collection| {
+                Some((Scope::new(collection, None, &cli).ok()?, collection))
+            });
+            let top = Arc::new(
+                scoped
+                    .as_ref()
+                    .map(|(scope, collection)| EditorPlace::new(scope, collection))
+                    .unwrap_or_default(),
+            );
             for tab in self.tabs.items() {
-                let resolvable = match (&scope, &tab.linked) {
-                    (Some(scope), Some(linked)) => scope
+                let place = match (&scoped, &tab.linked) {
+                    (Some((scope, collection)), Some(linked)) => scope
                         .for_request(&linked.path)
-                        .map(|(scope, _)| Arc::new(Resolvable::new(&scope)))
+                        .map(|(scope, _)| Arc::new(EditorPlace::new(&scope, collection)))
                         .unwrap_or_else(|| top.clone()),
                     _ => top.clone(),
                 };
-                updates.push((tab.view.clone(), resolvable));
+                updates.push((tab.view.clone(), place));
             }
         }
         let root = self
@@ -365,9 +397,9 @@ impl Shell {
             .read(cx)
             .folder()
             .map(std::path::PathBuf::from);
-        for (view, resolvable) in updates {
+        for (view, place) in updates {
             view.update(cx, |view, cx| {
-                view.set_resolvable(resolvable, cx);
+                view.set_place(place, window, cx);
                 view.set_root(root.clone());
             });
         }
@@ -421,7 +453,7 @@ impl Shell {
                 self.tabs.open(tab);
             }
         }
-        self.update_resolvables(cx);
+        self.update_places(window, cx);
         self.switched(window, cx);
         if !focus && let Some(focused) = focused {
             window.focus(&focused, cx);
@@ -474,7 +506,7 @@ impl Shell {
     pub(crate) fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = blank_tab(self.client.clone(), &self.layout, window, cx);
         self.tabs.open(tab);
-        self.update_resolvables(cx);
+        self.update_places(window, cx);
         self.switched(window, cx);
     }
 
@@ -739,7 +771,14 @@ fn open_tab(
 ) -> OpenTab {
     let view = cx.new(|cx| RequestView::new(client, layout.clone(), request, window, cx));
     OpenTab {
-        _changed: cx.observe(&view, |this, _, cx| this.changed(cx)),
+        _subscriptions: [
+            cx.observe(&view, |this, _, cx| this.changed(cx)),
+            cx.subscribe(&view, |this, _, secret: &SetSecret, cx| {
+                let edit = Edit::SetSecret(secret.clone());
+                this.collection_view
+                    .update(cx, |view, cx| view.edit(edit, cx));
+            }),
+        ],
         linked,
         view,
     }
@@ -859,14 +898,18 @@ mod tests {
         Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point,
     };
     use kerux_core::app::State;
+    use kerux_core::model::{Auth, Sensitive};
+    use kerux_core::vars::{Keychain, KeychainError, SecretKey};
+    use kerux_core::view::auth::{Field, Kind as AuthKind};
     use kerux_core::view::body::Kind;
     use kerux_core::view::tree::NodeKind;
-    use kerux_core::{PreparedRequest, RequestHandle};
+    use kerux_core::{PreparedRequest, RequestHandle, Trash};
     use kerux_storage::{AppFiles, FolderStorage};
 
     use gpui_kit::component::input::InputState;
 
     use super::*;
+    use crate::auth_editor::AuthEditor;
     use crate::{METHODS, keymap};
 
     /// The shell's tests send nothing.
@@ -888,6 +931,40 @@ mod tests {
         }
     }
 
+    /// The OS keychain of the tests: `environment/name` and the value.
+    #[derive(Default)]
+    struct TestKeychain(std::sync::Mutex<std::collections::BTreeMap<String, Sensitive>>);
+
+    impl TestKeychain {
+        fn entry(key: &SecretKey<'_>) -> String {
+            format!("{}/{}", key.environment.unwrap_or_default(), key.name)
+        }
+
+        fn all(&self) -> Vec<(String, String)> {
+            let entries = self.0.lock().unwrap();
+            entries
+                .iter()
+                .map(|(entry, value)| (entry.clone(), value.expose().to_owned()))
+                .collect()
+        }
+    }
+
+    impl Keychain for TestKeychain {
+        fn get(&self, key: &SecretKey<'_>) -> Result<Option<Sensitive>, KeychainError> {
+            Ok(self.0.lock().unwrap().get(&Self::entry(key)).cloned())
+        }
+
+        fn set(&self, key: &SecretKey<'_>, value: &Sensitive) -> Result<(), KeychainError> {
+            let mut entries = self.0.lock().unwrap();
+            entries.insert(Self::entry(key), value.clone());
+            Ok(())
+        }
+
+        fn delete(&self, key: &SecretKey<'_>) -> Result<bool, KeychainError> {
+            Ok(self.0.lock().unwrap().remove(&Self::entry(key)).is_some())
+        }
+    }
+
     /// An empty config folder.
     fn scratch(test: &str) -> PathBuf {
         let dir = std::env::temp_dir()
@@ -904,21 +981,25 @@ mod tests {
         dir: &Path,
         cx: &'a mut TestAppContext,
     ) -> (Entity<Shell>, &'a mut VisualTestContext) {
+        open_with(dir, Arc::new(TestKeychain::default()), cx)
+    }
+
+    fn open_with<'a>(
+        dir: &Path,
+        keychain: Arc<TestKeychain>,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Shell>, &'a mut VisualTestContext) {
         cx.update(crate::init);
         let loaded = Store::load(Some(AppFiles::new(dir)));
+        let services = Services {
+            storage: Arc::new(FolderStorage),
+            trash: Arc::new(TestTrash(dir.join("trash"))),
+            keychain,
+        };
         let mut shell = None;
         let (_root, cx) = cx.add_window_view(|window, cx| {
-            let view = cx.new(|cx| {
-                Shell::new(
-                    Arc::new(NoClient),
-                    Arc::new(FolderStorage),
-                    Arc::new(TestTrash(dir.join("trash"))),
-                    loaded,
-                    None,
-                    window,
-                    cx,
-                )
-            });
+            let view =
+                cx.new(|cx| Shell::new(Arc::new(NoClient), services, loaded, None, window, cx));
             shell = Some(view.clone());
             Root::new(view, window, cx)
         });
@@ -2126,5 +2207,230 @@ mod tests {
                 .clone()
         });
         assert_eq!(loaded, editor::for_saving(active_request(&shell, cx)));
+    }
+
+    /// The auth editor of the active tab.
+    fn auth_editor(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<AuthEditor> {
+        cx.update(|_, cx| {
+            let view = shell.read(cx).active().read(cx);
+            view.auth_editor().expect("the Auth section showed").clone()
+        })
+    }
+
+    /// Chooses `kind` in the editor's selector.
+    fn select_auth(editor: &Entity<AuthEditor>, kind: AuthKind, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            let select = editor.read(cx).kind_select().clone();
+            select.update(cx, |select, cx| {
+                select.set_selected_value(&kind.label().into(), window, cx);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    /// Whether the input of `field` shows dots.
+    fn masked(editor: &Entity<AuthEditor>, field: Field, cx: &mut VisualTestContext) -> bool {
+        cx.update(|_, cx| {
+            let input = editor.read(cx).input(field).read(cx);
+            input.presentation().is_masked()
+        })
+    }
+
+    /// Every file in `dir`, as one text.
+    fn all_files(dir: &Path) -> String {
+        let mut out = String::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                out += &all_files(&path);
+            } else {
+                out += &std::fs::read_to_string(path).unwrap();
+            }
+        }
+        out
+    }
+
+    #[gpui_kit::test]
+    fn each_auth_type_saves_a_secrets_name_and_keeps_its_value(cx: &mut TestAppContext) {
+        let api = collection_dir("auth");
+        let config = scratch("auth");
+        let keychain = Arc::new(TestKeychain::default());
+        let (shell, cx) = open_with(&config, keychain.clone(), cx);
+        open_collection(&shell, &api, cx);
+        cx.executor().allow_parking();
+        click("tree-get.toml", cx);
+        click("section-auth", cx);
+        let editor = auth_editor(&shell, cx);
+        let start = request_file("Get items", "GET", "https://a.test/items");
+        /// The kind, what is typed in which input, the credential's field
+        /// and what the file gets.
+        type Case<'a> = (AuthKind, &'a [(&'a str, &'a str)], Field, &'a str);
+        let types: [Case; 3] = [
+            (
+                AuthKind::Bearer,
+                &[("auth-token", "s3cr3t-1")],
+                Field::Token,
+                "type = \"bearer\"\ntoken = \"{{token}}\"\n",
+            ),
+            (
+                AuthKind::Basic,
+                &[("auth-username", "ada"), ("auth-password", "s3cr3t-2")],
+                Field::Password,
+                "type = \"basic\"\nusername = \"ada\"\npassword = \"{{password}}\"\n",
+            ),
+            (
+                AuthKind::ApiKey,
+                &[("auth-name", "X-Api-Key"), ("auth-key", "s3cr3t-3")],
+                Field::Value,
+                "type = \"api_key\"\nname = \"X-Api-Key\"\nvalue = \"{{x_api_key}}\"\n\
+                 in = \"header\"\n",
+            ),
+        ];
+        for (kind, typed, credential, file) in types {
+            select_auth(&editor, kind, cx);
+            for (selector, text) in typed {
+                type_in(selector, text, cx);
+            }
+            // Hidden, until the button shows it.
+            assert!(masked(&editor, credential, cx));
+            assert!(bounds("auth-note", cx).is_some());
+            click("auth-reveal", cx);
+            assert!(!masked(&editor, credential, cx));
+            click("auth-reveal", cx);
+            assert!(masked(&editor, credential, cx));
+
+            cx.simulate_keystrokes(keymap::SAVE);
+            let expected = format!("{start}\n[auth]\n{file}");
+            wait_until(cx, |_| read(&api, "get.toml") == expected);
+            // The tab shows the name, which is no secret.
+            wait_until(cx, |cx| {
+                tab_marks(&shell, cx) == [("Get items".into(), false, false)]
+            });
+            assert!(!masked(&editor, credential, cx));
+            assert!(bounds("auth-note", cx).is_none());
+            assert!(bounds("auth-set-secret", cx).is_some());
+        }
+        let secret = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        assert_eq!(
+            keychain.all(),
+            [
+                secret("/password", "s3cr3t-2"),
+                secret("/token", "s3cr3t-1"),
+                secret("/x_api_key", "s3cr3t-3"),
+            ]
+        );
+        let variables = "[variables]\ntoken = { secret = true }\n\
+                         password = { secret = true }\nx_api_key = { secret = true }\n";
+        assert!(read(&api, "collection.toml").ends_with(variables));
+        // Neither the collection nor the app's own files have a value.
+        type_in("auth-key", "s3cr3t-4", cx);
+        wait_for_save(cx);
+        let state = all_files(&config);
+        assert!(state.contains("auth = { type = \"api_key\""), "{state}");
+        assert!(!state.contains("s3cr3t") && !all_files(&api).contains("s3cr3t"));
+    }
+
+    #[gpui_kit::test]
+    fn a_secrets_value_is_set_from_the_credential_that_uses_it(cx: &mut TestAppContext) {
+        let api = collection_dir("set-secret");
+        let collection = read(&api, "collection.toml") + "\n[variables]\nkey = { secret = true }\n";
+        write(&api, "collection.toml", &collection);
+        let keychain = Arc::new(TestKeychain::default());
+        let (shell, cx) = open_with(&scratch("set-secret"), keychain.clone(), cx);
+        open_collection(&shell, &api, cx);
+        cx.executor().allow_parking();
+        click("tree-get.toml", cx);
+        click("section-auth", cx);
+        let editor = auth_editor(&shell, cx);
+        select_auth(&editor, AuthKind::Bearer, cx);
+        type_in("auth-token", "{{other}}", cx);
+        assert!(bounds("auth-set-secret", cx).is_none());
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        });
+        cx.simulate_input("{{key}}");
+        click("auth-set-secret", cx);
+        // Nothing typed yet: nothing to keep.
+        click("save-secret", cx);
+        cx.simulate_input("s3cr3t");
+        click("save-secret", cx);
+        wait_until(cx, |_| !keychain.all().is_empty());
+        assert_eq!(keychain.all(), [("/key".to_owned(), "s3cr3t".to_owned())]);
+        // It was declared: no file changes, and the request is not saved.
+        assert_eq!(read(&api, "collection.toml"), collection);
+        assert_eq!(tab_marks(&shell, cx), [("Get items".into(), true, false)]);
+    }
+
+    /// What the Auth section says of an auth with no fields.
+    fn inherited(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> String {
+        let editor = auth_editor(shell, cx);
+        cx.update(|_, cx| editor.read(cx).message().unwrap_or_default())
+    }
+
+    #[gpui_kit::test]
+    fn folders_and_the_collection_have_an_auth_that_requests_inherit(cx: &mut TestAppContext) {
+        let api = collection_dir("inherit");
+        let keychain = Arc::new(TestKeychain::default());
+        let (shell, cx) = open_with(&scratch("inherit"), keychain.clone(), cx);
+        click("section-auth", cx);
+        assert!(inherited(&shell, cx).contains("no collection"));
+        open_collection(&shell, &api, cx);
+        cx.executor().allow_parking();
+        click("tree-users", cx);
+        click("tree-users/log-in.toml", cx);
+        click("section-auth", cx);
+        assert_eq!(
+            inherited(&shell, cx),
+            "No auth is sent: the collection “Demo” has none."
+        );
+
+        // The dialog of the collection, then the folder's.
+        for (dir, value, message, file, auth) in [
+            (
+                "",
+                "s3cr3t-1",
+                "Bearer token, set in the collection “Demo”.",
+                "collection.toml",
+                "[auth]\ntype = \"bearer\"\ntoken = \"{{token}}\"\n",
+            ),
+            (
+                "users",
+                "s3cr3t-2",
+                "Bearer token, set in the folder “Users”.",
+                "users/folder.toml",
+                "[auth]\ntype = \"bearer\"\ntoken = \"{{token_2}}\"\n",
+            ),
+        ] {
+            let editor = cx.update(|window, cx| {
+                let view = shell.read(cx).collection_view.clone();
+                view.update(cx, |view, cx| view.edit_auth(dir, window, cx))
+                    .unwrap()
+            });
+            cx.run_until_parked();
+            assert!(bounds("auth-dialog", cx).is_some());
+            select_auth(&editor, AuthKind::Bearer, cx);
+            type_in("auth-token", value, cx);
+            click("save-auth", cx);
+            wait_until(cx, |_| read(&api, file).contains(auth));
+            wait_until(cx, |cx| inherited(&shell, cx) == message);
+        }
+        // The value of a secret, from the folder's dialog: another over it.
+        cx.update(|window, cx| {
+            let view = shell.read(cx).collection_view.clone();
+            view.update(cx, |view, cx| view.edit_auth("users", window, cx));
+        });
+        cx.run_until_parked();
+        click("auth-set-secret", cx);
+        cx.simulate_input("s3cr3t-3");
+        cx.simulate_keystrokes("enter");
+        let values = || -> Vec<_> { keychain.all().into_iter().map(|(_, v)| v).collect() };
+        wait_until(cx, |_| values() == ["s3cr3t-1", "s3cr3t-3"]);
+        assert!(bounds("auth-dialog", cx).is_some());
+        assert!(!all_files(&api).contains("s3cr3t"));
+        assert_eq!(tab_marks(&shell, cx), [("Log in".into(), false, false)]);
+        assert_eq!(active_request(&shell, cx).auth, Auth::Inherit);
     }
 }
