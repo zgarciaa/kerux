@@ -48,24 +48,6 @@ browser would send `a%2Bb`, which a server reads as `a+b` and not `a b`.
 Blocks: nothing (milestone 6 is built on this answer; the rules are in
 `kerux_core::view::query`).
 
-### Q36
-
-**Where a credential typed in the app goes.** Phase 2 milestone 8 saves a
-token, password or key typed as text as a secret reference, with the value
-in the keychain. It does not say which file declares the secret, or under
-what name. *Proposed (2026-12-21, followed by milestone 8):* it becomes a
-secret of the **collection**, shared by every environment, named after its
-field (`token`, `password`, or the API key's header or param:
-`x_api_key`). A name that something in the collection defines or uses, or
-that the keychain already has with another value, gets `_2`, `_3`, …: no
-secret is ever replaced by typing in an auth. To change the value of a
-declared secret, the credential that uses it has "Set value…". An auth that
-was not touched is saved as its file has it, a literal written there by hand
-included (the warning of the spec stays). The active environment was the
-alternative: a token often differs between environments, but there is no
-active environment until milestone 9, and a request would then not resolve
-in the others. Milestone 9 can offer the choice. Blocks: nothing.
-
 ## Answered
 
 ### Q1
@@ -356,3 +338,21 @@ milestones 6 to 8 add the rest of an unsaved request, headers and form fields
 follow the same rule and an auth keeps only its `{{name}}` references, never
 a literal credential. A free-text body (JSON, XML) has no names to go by: the
 milestone that adds it settles it here first.
+
+### Q36
+
+**Where a credential typed in the app goes.** Phase 2 milestone 8 saves a
+token, password or key typed as text as a secret reference, with the value
+in the keychain. It does not say which file declares the secret, or under
+what name. *Answered 2026-12-21 (Phase 2 milestone 8):* it becomes a
+secret of the **collection**, shared by every environment, named after its
+field (`token`, `password`, or the API key's header or param:
+`x_api_key`). A name that something in the collection defines or uses, or
+that the keychain already has with another value, gets `_2`, `_3`, …: no
+secret is ever replaced by typing in an auth. To change the value of a
+declared secret, the credential that uses it has "Set value…". An auth that
+was not touched is saved as its file has it, a literal written there by hand
+included (the warning of the spec stays). The active environment was the
+alternative: a token often differs between environments, but there is no
+active environment until milestone 9, and a request would then not resolve
+in the others. Milestone 9 can offer the choice.

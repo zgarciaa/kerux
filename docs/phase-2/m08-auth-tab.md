@@ -25,8 +25,7 @@ Code done 2026-12-21.
   in a folder's context menu and in the collection's menu. The collection
   has no "Inherit". If the file got another auth while the dialog was open,
   saving is a conflict.
-- **Typed credentials are secrets** ([Q36](../open-questions.md#q36),
-  proposed and followed): on save, the text of a token, password or key
+- **Typed credentials are secrets** ([Q36](../open-questions.md#q36)): on save, the text of a token, password or key
   goes to the keychain, `collection.toml` declares `name = { secret = true
   }` and the auth gets `{{name}}` (`Commands::save_edited_request`,
   `create_edited_request`, `save_auth`). The files are checked for conflicts
