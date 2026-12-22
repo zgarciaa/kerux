@@ -81,7 +81,8 @@ Memory and sizes are MiB. Network scenarios start `bench-server` on
 app could not be measured; 2 is a usage error.
 
 `large-json` also waits for the acks the app sends on its own after a
-`send`: `first-lines` (the viewer shows its first lines) and `formatted
+`send` (`ended` comes first, with the state the request ended in; only the
+screenshots wait for it): `first-lines` (the viewer shows its first lines) and `formatted
 lines=<n> layout=pretty|raw` (the body is fully indexed).
 `bench:scroll-end` jumps to the last line in 20 frames, one per frame, and
 `bench:close` drops the response, after which memory is sampled again (RSS
@@ -90,7 +91,8 @@ after close vs before Send is recorded, not a budget line).
 Every launch gets `KERUX_BENCH_DATA=<target>/perf/data-<scenario>`, emptied
 when the scenario starts: in bench mode the app must keep its settings,
 state and history there, never in the user's folders (`settings.toml` and
-`state.toml` since Phase 2 milestone 3).
+`state.toml` since Phase 2 milestone 3, `history.db` since milestone 10,
+created by the first `send`).
 
 The ops of `collection`, `typing`, `history` and `startup`'s reopening, with
 the fields each must answer, are listed in `xtask/src/perf/screens.rs`. An

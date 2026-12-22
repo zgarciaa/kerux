@@ -39,7 +39,7 @@ keybindings (the table is fixed in v0.1); search inside a response.
 | 7 | [Body editor](m07-body-editor.md) | M | gui | Done 2026-12-21 |
 | 8 | [Auth tab](m08-auth-tab.md) | S | gui, core | Done 2026-12-21 |
 | 9 | [Environments](m09-environments.md) | M | gui, core | Done 2026-12-22 |
-| 10 | [Send, status and response tabs](m10-send-response.md) | M | gui | Proposed |
+| 10 | [Send, status and response tabs](m10-send-response.md) | M | gui, core | Done 2026-12-22 |
 | 11 | [JSON viewer with folding](m11-json-viewer.md) | M | gui, core | Proposed |
 | 12 | [History panel](m12-history.md) | S | gui | Proposed |
 | 13 | [Import and copy as cURL](m13-import-export.md) | S | gui | Proposed |
