@@ -13,9 +13,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use kerux_core::model::{
-    Assert, Auth, Body, Collection, Item, Param, Request, StatusMatch, Variable,
+    Assert, Auth, Body, Collection, Item, Param, Request, SecretRef, Sensitive, StatusMatch,
+    Variable,
 };
-use kerux_core::{Commands, Storage};
+use kerux_core::vars::{Keychain, KeychainError, SecretKey};
+use kerux_core::{Commands, EditedVariables, Storage, VariablesPlace};
 use kerux_storage::{FolderStorage, Permanent};
 
 fn basic() -> PathBuf {
@@ -380,5 +382,85 @@ fn delete_folder() {
     let removed: Vec<&str> = removed.iter().map(String::as_str).collect();
     check("delete-folder", &removed, |commands, c| {
         commands.delete(c, "admin").unwrap();
+    });
+}
+
+/// A keychain that takes every value and has none.
+struct Sink;
+
+impl Keychain for Sink {
+    fn get(&self, _: &SecretKey<'_>) -> Result<Option<Sensitive>, KeychainError> {
+        Ok(None)
+    }
+
+    fn set(&self, _: &SecretKey<'_>, _: &Sensitive) -> Result<(), KeychainError> {
+        Ok(())
+    }
+
+    fn delete(&self, _: &SecretKey<'_>) -> Result<bool, KeychainError> {
+        Ok(false)
+    }
+}
+
+/// Saves the variables at `place` after `change`.
+fn save_variables(
+    commands: &Commands<'_>,
+    collection: &mut Collection,
+    place: VariablesPlace,
+    change: impl FnOnce(&mut EditedVariables),
+) {
+    let was = place.read(collection).unwrap();
+    let mut edited = EditedVariables {
+        name: was.name.clone(),
+        variables: was.variables.clone(),
+        ..EditedVariables::default()
+    };
+    change(&mut edited);
+    commands
+        .save_variables(collection, &place, &was, &edited, &Sink)
+        .unwrap();
+}
+
+#[test]
+fn saving_an_environment_keeps_its_comments_and_no_secret() {
+    let place = VariablesPlace::Environment("ci".into());
+    let after = check("save-environment", &[], |commands, collection| {
+        save_variables(commands, collection, place.clone(), |edited| {
+            edited.name = "Pipeline".into();
+            let port = Variable::Value("http://127.0.0.1:9000".into());
+            edited.variables.insert("base_url", port);
+            let secret = Variable::Secret(SecretRef::default());
+            edited.variables.insert("client_id", secret);
+            let value = Sensitive::new("s3cr3t");
+            edited.values.insert("client_id".into(), value);
+        });
+    });
+    assert_eq!(place.read(&after).unwrap().name, "Pipeline");
+}
+
+#[test]
+fn saving_variables_of_the_collection_and_a_folder() {
+    check("save-variables", &[], |commands, collection| {
+        save_variables(commands, collection, VariablesPlace::Collection, |edited| {
+            let v2 = Variable::Value("v2".into());
+            edited.variables.insert("api_version", v2);
+        });
+        let users = VariablesPlace::Folder("users".into());
+        save_variables(commands, collection, users, |edited| {
+            let role = Variable::Value("{{api_version}}-role".into());
+            edited.variables.insert("role", role);
+        });
+    });
+}
+
+#[test]
+fn creating_duplicating_and_deleting_environments() {
+    let removed = ["environments/local.toml"];
+    check("environments", &removed, |commands, collection| {
+        let new = commands.create_environment(collection, "Pre prod", None);
+        assert_eq!(new.unwrap(), "pre-prod");
+        let copy = commands.create_environment(collection, "CI copy", Some("ci"));
+        assert_eq!(copy.unwrap(), "ci-copy");
+        commands.delete_environment(collection, "local").unwrap();
     });
 }

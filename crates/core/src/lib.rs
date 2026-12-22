@@ -22,7 +22,7 @@ pub mod storage;
 pub mod vars;
 pub mod view;
 
-pub use commands::{CommandError, Commands};
+pub use commands::{CommandError, Commands, EditedVariables, VariablesFile, VariablesPlace};
 pub use cookie::{Cookie, CookieJar, CookieUrl};
 pub use history::{History, HistoryError};
 pub use http::{

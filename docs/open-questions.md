@@ -9,7 +9,7 @@ working.
 
 ## Open
 
-The next question is Q37.
+The next question is Q38.
 
 ### Q28
 
@@ -356,3 +356,24 @@ included (the warning of the spec stays). The active environment was the
 alternative: a token often differs between environments, but there is no
 active environment until milestone 9, and a request would then not resolve
 in the others. Milestone 9 can offer the choice.
+
+### Q37
+
+**What happens to an environment's file and secrets when it is renamed,
+duplicated or deleted.** The keychain entry of a secret has the file stem of
+its environment (`<id>/ci/api_token`), and `kerux run --env` takes the stem.
+The spec does not say if a rename moves the file. *Answered
+2026-12-22 (Phase 2 [milestone 9](phase-2/m09-environments.md)):*
+
+- **Rename** changes `name` and keeps the file. Moving it would break
+  `--env ci` in a pipeline, and everybody else's copy of the secrets, which
+  are in keychains that Kerux cannot reach.
+- **Duplicate** copies the declarations and not the values. An environment
+  made from another points to another server, and a token copied in silence
+  would be sent there; without a value, sending says which one is missing.
+- **Delete** moves the file to the OS trash (Q21) and leaves the values in
+  the keychain, so that a restore, or another branch that still has the
+  file, finds them. The dialog says so. The same goes for a secret removed
+  from a table.
+- Renaming a **secret** in a table takes its value to the new name; the old
+  entry stays, for the branches that use it.

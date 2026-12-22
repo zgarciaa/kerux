@@ -1,0 +1,9 @@
+name = "Pipeline"
+
+[variables]
+base_url = "http://127.0.0.1:9000"
+# A runner has no keychain: api_token comes from KERUX_SECRET_API_TOKEN,
+# admin_password from the variable named in `env`.
+api_token = { secret = true }
+admin_password = { secret = true, env = "CI_ADMIN_PASSWORD" }
+client_id = { secret = true }
