@@ -6,6 +6,7 @@
 //! collection loads again, the tab follows the file, or keeps its edits and
 //! says why.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use gpui_kit::component::{
@@ -22,22 +23,25 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
     relative,
 };
-use kerux_core::HttpClient;
 use kerux_core::app::{Draft, FONT_SIZES, Settings, ThemeChoice};
 use kerux_core::model::{Item, Request, Variables};
 use kerux_core::vars::Scope;
 use kerux_core::view::auth::EditorPlace;
 use kerux_core::view::editor;
 use kerux_core::view::tabs::{DiskFlag, Linked, Tabs, draft_title};
+use kerux_core::{CookieJar, SendPlace};
 
 use crate::auth_editor::SetSecret;
 use crate::collection_view::{CollectionEvent, CollectionView, Edit, Edited, Preload, Services};
 use crate::environment_picker::EnvironmentPicker;
+use crate::request_view::NotRecorded;
+use crate::sender::Sender;
 use crate::split::{DragSidebar, Layout, sidebar_handle};
 use crate::store::{Loaded, SaveFailed, Store};
 use crate::{
-    CloseTab, DarkTheme, FocusUrl, LargerText, LightTheme, NewRequest, NewTab, OpenCollection,
-    RequestView, SaveRequest, SmallerText, SwitchEnvironment, SystemTheme, bench, theme,
+    Cancel, CloseTab, DarkTheme, FocusUrl, LargerText, LightTheme, NewRequest, NewTab,
+    OpenCollection, RequestView, SaveRequest, Send, SmallerText, SwitchEnvironment, SystemTheme,
+    bench, theme,
 };
 
 /// Key context of the window, for key bindings.
@@ -56,14 +60,20 @@ struct OpenTab {
     /// The request of the collection it shows; `None` for a draft.
     linked: Option<Linked>,
     /// Its title and the saved state follow the method and the URL, and a
-    /// secret given in it goes to the keychain.
-    _subscriptions: [Subscription; 2],
+    /// secret given in it goes to the keychain. A history that fails is told
+    /// once.
+    _subscriptions: [Subscription; 3],
 }
 
 /// The window's content.
 pub struct Shell {
     focus_handle: FocusHandle,
-    client: Arc<dyn HttpClient>,
+    sender: Sender,
+    /// The cookies of each collection opened, by its `id`, for the session
+    /// (Q20).
+    cookies: BTreeMap<String, CookieJar>,
+    /// Where requests are sent from with no collection open.
+    no_collection: SendPlace,
     store: Entity<Store>,
     layout: Entity<Layout>,
     collection_view: Entity<CollectionView>,
@@ -75,12 +85,14 @@ pub struct Shell {
     panel: Panel,
     /// A problem to tell the user about, until it is dismissed.
     notice: Option<SharedString>,
+    /// The last reason a request was not recorded, already told.
+    not_recorded: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Shell {
     pub(crate) fn new(
-        client: Arc<dyn HttpClient>,
+        sender: Sender,
         services: Services,
         loaded: Loaded,
         preload: Option<Preload>,
@@ -107,11 +119,11 @@ impl Shell {
                     .map(Linked::restored);
                 let name = linked.as_ref().map_or("", |linked| linked.name.as_str());
                 let request = draft.to_request(name);
-                open_tab(client.clone(), &layout, request, linked, window, cx)
+                open_tab(sender.clone(), &layout, request, linked, window, cx)
             })
             .collect();
         let tabs = Tabs::restore(open, state.active_tab)
-            .unwrap_or_else(|| Tabs::new(blank_tab(client.clone(), &layout, window, cx)));
+            .unwrap_or_else(|| Tabs::new(blank_tab(sender.clone(), &layout, window, cx)));
 
         let subscriptions = vec![
             cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
@@ -128,7 +140,9 @@ impl Shell {
         }
         let this = Self {
             focus_handle: cx.focus_handle(),
-            client,
+            sender,
+            cookies: BTreeMap::new(),
+            no_collection: SendPlace::default(),
             store,
             layout,
             collection_view,
@@ -138,6 +152,7 @@ impl Shell {
             tab_scroll: ScrollHandle::new(),
             panel: Panel::Collection,
             notice,
+            not_recorded: None,
             _subscriptions: subscriptions,
         };
         this.apply_theme(window, cx);
@@ -371,10 +386,18 @@ impl Shell {
     /// Tells each tab the collection's folder, which picked files are
     /// relative to, and which variables resolve where its request is with the
     /// active environment, and the auth it inherits: in its folders for a
-    /// linked tab, at the collection's top level for the others.
+    /// linked tab, at the collection's top level for the others. What
+    /// sending needs of the collection goes with them.
     fn update_places(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cli = Variables::default();
         let mut updates = Vec::new();
+        let cookies = self
+            .collection_view
+            .read(cx)
+            .collection()
+            .map(|collection| collection.file.id.to_string())
+            .map(|id| self.cookies.entry(id).or_default().clone())
+            .unwrap_or_default();
         {
             let collection =
                 self.collection_view.read(cx).collection().filter(|_| {
@@ -398,7 +421,16 @@ impl Shell {
                         .unwrap_or_else(|| top.clone()),
                     _ => top.clone(),
                 };
-                updates.push((tab.view.clone(), place));
+                let send_place = match collection {
+                    Some(collection) => SendPlace::new(
+                        collection,
+                        tab.linked.as_ref().map(|linked| linked.path.as_str()),
+                        self.collection_view.read(cx).chosen_environment(cx),
+                        cookies.clone(),
+                    ),
+                    None => self.no_collection.clone(),
+                };
+                updates.push((tab.view.clone(), place, send_place));
             }
         }
         let root = self
@@ -406,8 +438,9 @@ impl Shell {
             .read(cx)
             .folder()
             .map(std::path::PathBuf::from);
-        for (view, place) in updates {
+        for (view, place, send_place) in updates {
             view.update(cx, |view, cx| {
+                view.set_send_place(send_place);
                 view.set_place(place, window, cx);
                 view.set_root(root.clone());
             });
@@ -444,7 +477,7 @@ impl Shell {
             let linked = Linked::new(path, entry);
             let request = entry.request.clone();
             let tab = open_tab(
-                self.client.clone(),
+                self.sender.clone(),
                 &self.layout,
                 request,
                 Some(linked),
@@ -513,7 +546,7 @@ impl Shell {
     }
 
     pub(crate) fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let tab = blank_tab(self.client.clone(), &self.layout, window, cx);
+        let tab = blank_tab(self.sender.clone(), &self.layout, window, cx);
         self.tabs.open(tab);
         self.update_places(window, cx);
         self.switched(window, cx);
@@ -532,7 +565,7 @@ impl Shell {
 
     /// Closes a tab. Its request in flight is cancelled with it.
     fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let blank = || blank_tab(self.client.clone(), &self.layout, window, cx);
+        let blank = || blank_tab(self.sender.clone(), &self.layout, window, cx);
         if let Some(closed) = self.tabs.close(index, blank) {
             closed.view.update(cx, |view, cx| view.cancel(cx));
             self.switched(window, cx);
@@ -781,14 +814,14 @@ impl Shell {
 
 /// A tab that shows `request`, linked to its file or not.
 fn open_tab(
-    client: Arc<dyn HttpClient>,
+    sender: Sender,
     layout: &Entity<Layout>,
     request: Request,
     linked: Option<Linked>,
     window: &mut Window,
     cx: &mut Context<Shell>,
 ) -> OpenTab {
-    let view = cx.new(|cx| RequestView::new(client, layout.clone(), request, window, cx));
+    let view = cx.new(|cx| RequestView::new(sender, layout.clone(), request, window, cx));
     OpenTab {
         _subscriptions: [
             cx.observe(&view, |this, _, cx| this.changed(cx)),
@@ -796,6 +829,14 @@ fn open_tab(
                 let edit = Edit::SetSecret(secret.clone());
                 this.collection_view
                     .update(cx, |view, cx| view.edit(edit, cx));
+            }),
+            cx.subscribe(&view, |this, _, NotRecorded(why), cx| {
+                // Once: every request would fail the same way.
+                if this.not_recorded.as_ref() != Some(why) {
+                    this.not_recorded = Some(why.clone());
+                    this.notice = Some(format!("The request is not in the history: {why}").into());
+                    cx.notify();
+                }
             }),
         ],
         linked,
@@ -805,13 +846,13 @@ fn open_tab(
 
 /// A tab with an empty request, in no collection.
 fn blank_tab(
-    client: Arc<dyn HttpClient>,
+    sender: Sender,
     layout: &Entity<Layout>,
     window: &mut Window,
     cx: &mut Context<Shell>,
 ) -> OpenTab {
     let request = Draft::default().to_request("");
-    open_tab(client, layout, request, None, window, cx)
+    open_tab(sender, layout, request, None, window, cx)
 }
 
 impl Focusable for Shell {
@@ -856,6 +897,16 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
             .on_action(cx.listener(|this, _: &NewRequest, window, cx| {
                 this.new_request(window, cx);
+            }))
+            // With the focus outside the request: in the tree.
+            .on_action(cx.listener(|this, _: &Send, _, cx| {
+                this.active().clone().update(cx, |view, cx| view.send(cx));
+            }))
+            .on_action(cx.listener(|this, _: &Cancel, _, cx| {
+                let view = this.active().clone();
+                if !view.update(cx, |view, cx| view.cancel(cx)) {
+                    cx.propagate();
+                }
             }))
             .on_action(cx.listener(|this, _: &SaveRequest, window, cx| {
                 this.save(window, cx);
@@ -921,22 +972,27 @@ mod tests {
         Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point,
     };
     use kerux_core::app::State;
+    use kerux_core::history::{Entry, Filter};
     use kerux_core::model::{Auth, Sensitive};
     use kerux_core::vars::{Keychain, KeychainError, SecretKey};
     use kerux_core::view::auth::{Field, Kind as AuthKind};
     use kerux_core::view::body::Kind;
     use kerux_core::view::tree::NodeKind;
-    use kerux_core::{PreparedRequest, RequestHandle, Trash};
-    use kerux_storage::{AppFiles, FolderStorage};
+    use kerux_core::{
+        History as _, HttpClient, HttpErrorKind, PreparedRequest, RequestHandle, Trash,
+    };
+    use kerux_storage::{AppFiles, FolderStorage, SqliteHistory};
 
     use gpui_kit::component::input::InputState;
 
     use super::*;
     use crate::auth_editor::AuthEditor;
+    use crate::request_view::ResponseTab;
+    use crate::sender::Recorder;
     use crate::variables_dialog::VariablesDialog;
-    use crate::{METHODS, keymap};
+    use crate::{METHODS, RequestState, keymap};
 
-    /// The shell's tests send nothing.
+    /// For the tests that send nothing.
     struct NoClient;
 
     impl HttpClient for NoClient {
@@ -1019,6 +1075,16 @@ mod tests {
         keychain: Arc<TestKeychain>,
         cx: &'a mut TestAppContext,
     ) -> (Entity<Shell>, &'a mut VisualTestContext) {
+        let sender = Sender::new(Arc::new(NoClient), keychain.clone(), Recorder::default());
+        open_sending(dir, sender, keychain, cx)
+    }
+
+    fn open_sending<'a>(
+        dir: &Path,
+        sender: Sender,
+        keychain: Arc<TestKeychain>,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Shell>, &'a mut VisualTestContext) {
         cx.update(crate::init);
         let loaded = Store::load(Some(AppFiles::new(dir)));
         let services = Services {
@@ -1028,8 +1094,7 @@ mod tests {
         };
         let mut shell = None;
         let (_root, cx) = cx.add_window_view(|window, cx| {
-            let view =
-                cx.new(|cx| Shell::new(Arc::new(NoClient), services, loaded, None, window, cx));
+            let view = cx.new(|cx| Shell::new(sender, services, loaded, None, window, cx));
             shell = Some(view.clone());
             Root::new(view, window, cx)
         });
@@ -1144,17 +1209,25 @@ mod tests {
     /// Lets real time pass, for the file watcher, until `done`.
     fn wait_until(
         cx: &mut VisualTestContext,
+        done: impl FnMut(&mut VisualTestContext) -> bool,
+    ) -> Duration {
+        wait_at_most(Duration::from_secs(5), cx, done)
+    }
+
+    fn wait_at_most(
+        limit: Duration,
+        cx: &mut VisualTestContext,
         mut done: impl FnMut(&mut VisualTestContext) -> bool,
     ) -> Duration {
         let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(5) {
+        while start.elapsed() < limit {
             cx.run_until_parked();
             if done(cx) {
                 return start.elapsed();
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        panic!("not done within 5 s");
+        panic!("not done within {limit:?}");
     }
 
     /// Types `method` and `url` in a tab, as the user would.
@@ -2780,5 +2853,286 @@ mod tests {
         assert_eq!(keychain.all(), [("/key".to_owned(), "s3cr3t".to_owned())]);
         // The tab with edits resolves them at once.
         assert!(url_resolves(&shell, cx));
+    }
+
+    /// A window whose requests go to the network, with what they need:
+    /// bench-server's address, and the history in `<dir>/history.db`.
+    fn open_online<'a>(
+        dir: &Path,
+        change: impl FnOnce(&mut Sender),
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<Shell>,
+        Arc<TestKeychain>,
+        String,
+        &'a mut VisualTestContext,
+    ) {
+        let server = xtask::server::spawn(0).unwrap();
+        let engine = kerux_http::HttpEngine::start(kerux_http::Flavor::default()).unwrap();
+        let keychain = Arc::new(TestKeychain::default());
+        let history = Recorder::at(Some(dir.join("history.db")));
+        let mut sender = Sender::new(Arc::new(engine), keychain.clone(), history);
+        change(&mut sender);
+        // The engine calls from its thread.
+        cx.executor().allow_parking();
+        let (shell, cx) = open_sending(dir, sender, keychain.clone(), cx);
+        (shell, keychain, format!("http://{server}"), cx)
+    }
+
+    fn state(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> RequestState {
+        cx.update(|_, cx| shell.read(cx).active().read(cx).state().clone())
+    }
+
+    /// Waits for the request sent to end, and for the history to have
+    /// `entries`. Returns them, the oldest first.
+    fn wait_for_end(
+        shell: &Entity<Shell>,
+        dir: &Path,
+        entries: usize,
+        cx: &mut VisualTestContext,
+    ) -> Vec<Entry> {
+        // A refused connection takes Windows 2 s, and a name that does not
+        // exist can take longer.
+        wait_at_most(Duration::from_secs(40), cx, |cx| {
+            state(shell, cx) != RequestState::Sending
+        });
+        let history = SqliteHistory::open(&dir.join("history.db"), 100).unwrap();
+        let page = || history.page(&Filter::default(), None, 100).unwrap();
+        wait_until(cx, |_| page().len() >= entries);
+        let page = page();
+        assert_eq!(page.len(), entries);
+        page.iter()
+            .rev()
+            .map(|summary| history.entry(summary.id).unwrap().unwrap())
+            .collect()
+    }
+
+    /// The body of the active tab's response.
+    fn response_body(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> String {
+        cx.update(|_, cx| {
+            let view = shell.read(cx).active().read(cx);
+            String::from_utf8(view.response().expect("a response").body.clone()).unwrap()
+        })
+    }
+
+    /// Types `url` in the active tab.
+    fn type_url(shell: &Entity<Shell>, url: &str, cx: &mut VisualTestContext) {
+        let view = cx.update(|_, cx| shell.read(cx).active().clone());
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| edit_request(view, "GET", url, window, cx));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_request_is_sent_from_where_it_is(cx: &mut TestAppContext) {
+        let api = environments_dir("send");
+        let config = scratch("send");
+        let (shell, keychain, server, cx) = open_online(&config, |_| {}, cx);
+        write(
+            &api,
+            "environments/local.toml",
+            &format!(
+                "name = \"Local\"\n\n[variables]\nhost = \"{server}\"\n\
+                 token = {{ secret = true }}\n"
+            ),
+        );
+        write(
+            &api,
+            "users/folder.toml",
+            "name = \"Users\"\n\n[variables]\nwho = \"ada\"\n\n\
+             [auth]\ntype = \"bearer\"\ntoken = \"{{token}}\"\n",
+        );
+        write(
+            &api,
+            "users/log-in.toml",
+            "name = \"Log in\"\nmethod = \"POST\"\n\
+             url = \"{{host}}/respond?status=201&header=Set-Cookie:sid%3Dabc\"\n\n\
+             [body]\ntype = \"json\"\ncontent = '{\"who\": \"{{who}}\"}'\n\n\
+             [[asserts]]\nstatus = 201\n\n\
+             [[asserts]]\njsonpath = \"$.who\"\nequals = \"bob\"\n",
+        );
+        keychain
+            .0
+            .lock()
+            .unwrap()
+            .insert("local/token".into(), Sensitive::new("s3cr3t-token"));
+        open_collection(&shell, &api, cx);
+        cx.update(|_, cx| {
+            let view = shell.read(cx).collection_view.clone();
+            view.update(cx, |view, cx| view.choose_environment(Some("local"), cx));
+        });
+
+        // The send key works from the tree, which keeps the focus.
+        click("tree-users", cx);
+        click("tree-users/log-in.toml", cx);
+        cx.simulate_keystrokes(keymap::SEND);
+        let entries = wait_for_end(&shell, &config, 1, cx);
+        assert_eq!(state(&shell, cx), RequestState::Received);
+        assert_eq!(response_body(&shell, cx), "{\"who\": \"ada\"}");
+        let sent = &entries[0].request;
+        assert_eq!(sent.method, "POST");
+        assert!(sent.url.starts_with(&server), "{}", sent.url);
+        assert!(
+            sent.headers
+                .contains(&("Authorization".into(), "Bearer ***".into())),
+            "{:?}",
+            sent.headers
+        );
+        assert_eq!(entries[0].result.as_ref().unwrap().status, 201);
+
+        // Each tab shows its part.
+        assert!(cx.debug_bounds("response-summary").is_some());
+        assert!(cx.debug_bounds("response-lines").is_some());
+        for tab in ["headers", "cookies", "timings"] {
+            click(&format!("response-{tab}"), cx);
+            assert!(is_shown(&format!("response-rows-{tab}"), cx), "{tab}");
+            assert!(cx.debug_bounds("response-lines").is_none());
+        }
+        click("response-tests", cx);
+        assert!(is_shown("test-passed-0", cx));
+        assert!(is_shown("test-failed-1", cx));
+
+        // An edit that is not saved is sent, with the cookie the first
+        // response set; the tab chosen stays.
+        type_url(&shell, "{{host}}/echo?who={{who}}", cx);
+        cx.simulate_keystrokes(keymap::SEND);
+        let entries = wait_for_end(&shell, &config, 2, cx);
+        let echo = response_body(&shell, cx);
+        for part in ["/echo?who=ada", "sid=abc", "Bearer s3cr3t-token"] {
+            assert!(echo.contains(part), "{part} is not in {echo}");
+        }
+        let tab = cx.update(|_, cx| shell.read(cx).active().read(cx).response_tab());
+        assert_eq!(tab, ResponseTab::Tests);
+        // The history has none of the secret, which the server repeated.
+        assert!(!format!("{entries:?}").contains("s3cr3t"));
+        let kept = &entries[1].result.as_ref().unwrap().body;
+        assert!(!String::from_utf8_lossy(kept).contains("s3cr3t"));
+    }
+
+    #[gpui_kit::test]
+    fn a_request_without_a_response_says_why(cx: &mut TestAppContext) {
+        let config = scratch("errors");
+        let (shell, _, server, cx) = open_online(&config, |_| {}, cx);
+        // A port nobody listens on any more.
+        let closed = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap()
+        };
+        let https = server.replace("http://", "https://");
+        let cases = [
+            (format!("http://{closed}/"), "cannot connect: "),
+            (format!("{https}/"), "TLS error: "),
+            (
+                "http://kerux-test.invalid/".to_owned(),
+                "cannot resolve host `kerux-test.invalid`: ",
+            ),
+        ];
+        for (index, (url, expected)) in cases.iter().enumerate() {
+            type_url(&shell, url, cx);
+            cx.simulate_keystrokes(keymap::SEND);
+            let entries = wait_for_end(&shell, &config, index + 1, cx);
+            let RequestState::Failed(why) = state(&shell, cx) else {
+                panic!("{url}: {:?}", state(&shell, cx));
+            };
+            let (at, why) = why.split_at(url.len());
+            assert_eq!(at, url);
+            assert!(why.starts_with(&format!(": {expected}")), "{url}: {why}");
+            assert!(cx.debug_bounds("no-response").is_some());
+            assert!(entries[index].result.is_err());
+        }
+
+        // Nothing goes out with a variable that has no value, so it is not
+        // in the history.
+        type_url(&shell, &format!("{server}/{{{{nope}}}}"), cx);
+        cx.simulate_keystrokes(keymap::SEND);
+        wait_for_end(&shell, &config, cases.len(), cx);
+        assert_eq!(
+            state(&shell, cx),
+            RequestState::NotSent("unresolved variable: `nope` in the URL".into())
+        );
+        assert!(cx.debug_bounds("no-response").is_some());
+    }
+
+    #[gpui_kit::test]
+    fn a_request_that_takes_too_long_says_so(cx: &mut TestAppContext) {
+        let config = scratch("timeout");
+        let limit = Duration::from_millis(200);
+        let (shell, _, server, cx) =
+            open_online(&config, |sender| sender.options.timeout = Some(limit), cx);
+        cx.simulate_input(&format!("{server}/hang"));
+        cx.simulate_keystrokes("enter");
+        let entries = wait_for_end(&shell, &config, 1, cx);
+        let why = HttpErrorKind::Timeout(limit).to_string();
+        assert_eq!(
+            state(&shell, cx),
+            RequestState::Failed(format!("{server}/hang: {why}").into())
+        );
+        assert_eq!(entries[0].result, Err(why));
+    }
+
+    #[gpui_kit::test]
+    fn esc_cancels_wherever_the_focus_is(cx: &mut TestAppContext) {
+        let api = collection_dir("esc");
+        let config = scratch("esc");
+        let (shell, _, server, cx) = open_online(&config, |_| {}, cx);
+        open_collection(&shell, &api, cx);
+        click("tree-get.toml", cx);
+        type_url(&shell, &format!("{server}/hang"), cx);
+        let hang = |entries: usize, cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes(keymap::SEND);
+            // Until it is on its way.
+            wait_until(cx, |cx| {
+                cx.update(|_, cx| shell.read(cx).active().read(cx).is_sent())
+            });
+            assert_eq!(state(&shell, cx), RequestState::Sending);
+            cx.simulate_keystrokes("escape");
+            assert_eq!(state(&shell, cx), RequestState::Cancelled);
+            let entries = wait_for_end(&shell, &config, entries, cx);
+            assert_eq!(entries.last().unwrap().result, Err("cancelled".into()));
+        };
+        // In the tree, in the URL and in the body's code editor.
+        hang(1, cx);
+        focus_url(&shell, cx);
+        hang(2, cx);
+        click("section-body", cx);
+        select_body(&shell, Kind::Json, cx);
+        paste_body(&shell, "{}", cx);
+        hang(3, cx);
+        // The keys did nothing else.
+        let body = active_request(&shell, cx).body;
+        assert_eq!(
+            body,
+            Some(kerux_core::model::Body::Json {
+                content: "{}".into()
+            })
+        );
+        // With nothing in flight, Esc leaves things as they are.
+        cx.simulate_keystrokes("escape");
+        assert_eq!(state(&shell, cx), RequestState::Cancelled);
+    }
+
+    #[gpui_kit::test]
+    fn a_history_that_fails_is_told_once(cx: &mut TestAppContext) {
+        let config = scratch("no-history");
+        // A folder where the file should be.
+        std::fs::create_dir_all(config.join("history.db")).unwrap();
+        let (shell, _, server, cx) = open_online(&config, |_| {}, cx);
+        cx.simulate_input(&format!("{server}/echo"));
+        cx.simulate_keystrokes("enter");
+        wait_until(cx, |cx| cx.debug_bounds("notice").is_some());
+        // The response is shown all the same.
+        assert_eq!(state(&shell, cx), RequestState::Received);
+        shell.update(cx, |shell, cx| {
+            shell.notice = None;
+            cx.notify();
+        });
+        cx.simulate_keystrokes("enter");
+        wait_until(cx, |cx| state(&shell, cx) == RequestState::Received);
+        // Time for the second failure to arrive.
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("notice").is_none());
     }
 }

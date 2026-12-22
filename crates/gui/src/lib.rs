@@ -14,6 +14,7 @@ mod environment_picker;
 mod keymap;
 mod request_view;
 mod response_viewer;
+mod sender;
 mod shell;
 mod signal;
 mod split;
@@ -32,15 +33,17 @@ use gpui_kit::{
     App, AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions,
     actions, px, size,
 };
-use kerux_storage::{AppFiles, FolderStorage, OsKeychain, OsTrash, config_dir};
+use kerux_storage::{AppFiles, FolderStorage, OsKeychain, OsTrash, config_dir, history_path};
+use sender::{Recorder, Sender};
 use store::Store;
 
 actions!(
     kerux,
     [
-        /// Send the request in the focused request view.
+        /// Send the request in the focused request view, or the active tab's.
         Send,
-        /// Cancel the request in flight in the focused request view.
+        /// Cancel the request in flight in the focused request view, or the
+        /// active tab's.
         Cancel,
         /// Open a tab with an empty request.
         NewTab,
@@ -123,10 +126,12 @@ fn register_languages() {
 pub fn run() {
     bench::mark_main_start();
     // Bench mode never reads or changes the user's files.
-    let dir = if bench::enabled() {
-        bench::data_dir()
+    let (dir, history) = if bench::enabled() {
+        let dir = bench::data_dir();
+        let history = dir.as_ref().map(|dir| dir.join("history.db"));
+        (dir, history)
     } else {
-        config_dir()
+        (config_dir(), history_path())
     };
     let loaded = Store::load(dir.map(|dir| AppFiles::new(&dir)));
     let storage: Arc<dyn kerux_core::Storage> = Arc::new(FolderStorage);
@@ -140,7 +145,9 @@ pub fn run() {
             init(cx);
             let engine = kerux_http::HttpEngine::start(bench::engine_flavor())
                 .expect("failed to start the engine thread");
-            let client: Arc<dyn kerux_core::HttpClient> = Arc::new(engine);
+            // Opened on first use: a secret saved or read.
+            let keychain: Arc<dyn kerux_core::vars::Keychain> = Arc::new(OsKeychain::new());
+            let sender = Sender::new(Arc::new(engine), keychain.clone(), Recorder::at(history));
             // Windows and Linux keep the app alive with no windows open.
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
@@ -168,12 +175,11 @@ pub fn run() {
             let (window, shell) = gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| {
                     Shell::new(
-                        client,
+                        sender,
                         Services {
                             storage,
                             trash: Arc::new(OsTrash),
-                            // Opened on first use: when a secret is saved.
-                            keychain: Arc::new(OsKeychain::new()),
+                            keychain,
                         },
                         loaded,
                         preload,
