@@ -32,7 +32,7 @@ const SETTLE: Duration = Duration::from_millis(500);
 const THEMES: [&str; 2] = ["light", "dark"];
 
 /// A screen, and the ops that lead to it from the one before.
-const SCREENS: [(&str, &[(&str, &str)]); 10] = [
+const SCREENS: [(&str, &[(&str, &str)]); 16] = [
     ("empty", &[]),
     (
         "response",
@@ -81,6 +81,30 @@ const SCREENS: [(&str, &[(&str, &str)]); 10] = [
     (
         "variables-folder",
         &[("close-dialog", ""), ("variables", "users")],
+    ),
+    // Its asserts stay when its URL changes, and it has no auth, so nothing
+    // is read from the keychain.
+    (
+        "response-tests",
+        &[
+            ("close-dialog", ""),
+            ("request", "users/delete-user.toml"),
+            (
+                "send",
+                "{server}/respond?status=404&header=Content-Type:application/json\
+                 &header=Set-Cookie:sid%3Dabc%3B%20Path%3D/%3B%20HttpOnly\
+                 &header=Set-Cookie:theme%3Ddark%3B%20Max-Age%3D86400",
+            ),
+            ("response", "tests"),
+        ],
+    ),
+    ("response-headers", &[("response", "headers")]),
+    ("response-cookies", &[("response", "cookies")]),
+    ("response-timings", &[("response", "timings")]),
+    ("response-failed", &[("send", "http://kerux-test.invalid/")]),
+    (
+        "response-not-sent",
+        &[("send", "{server}/users/{{user_id}}")],
     ),
 ];
 
@@ -177,10 +201,21 @@ fn capture_all(
                 .replace("{examples}", &examples.display().to_string());
             op(&mut app, name, &args)?;
             if *name == "send" {
-                let formatted =
-                    app.ack_since("formatted", std::time::Instant::now(), NETWORK_OP_TIMEOUT);
-                if !formatted.is_ack() {
-                    return Err(format!("no response was shown: {formatted}"));
+                let now = std::time::Instant::now;
+                let ended = app.ack_since("ended", now(), NETWORK_OP_TIMEOUT);
+                if !ended.is_ack() {
+                    return Err(format!("the request did not end: {ended}"));
+                }
+                // The screens without a response are named for it.
+                let received = ended.text("state") == Some("received");
+                if received == matches!(screen, "response-failed" | "response-not-sent") {
+                    return Err(format!("`{screen}` shows another state: {ended}"));
+                }
+                if received {
+                    let formatted = app.ack_since("formatted", now(), NETWORK_OP_TIMEOUT);
+                    if !formatted.is_ack() {
+                        return Err(format!("no response was shown: {formatted}"));
+                    }
                 }
             }
         }
@@ -199,7 +234,9 @@ fn capture_all(
 /// Runs a bench op, which has to be answered.
 fn op(app: &mut BenchApp, name: &str, args: &str) -> Result<(), String> {
     let reply = app.op(name, args, OP_TIMEOUT);
-    if reply.is_ack() && reply.text("state") != Some("failed") {
+    // For the others, `failed` is the state of the request on screen.
+    let failed = name == "scale" && reply.text("state") == Some("failed");
+    if reply.is_ack() && !failed {
         Ok(())
     } else {
         Err(format!("`{name} {args}`: {reply}"))
