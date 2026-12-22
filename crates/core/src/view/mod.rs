@@ -7,6 +7,7 @@ pub mod editor;
 pub mod environments;
 pub mod json;
 pub mod query;
+pub mod response;
 pub mod tabs;
 pub mod tree;
 pub mod variables;
