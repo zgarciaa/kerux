@@ -4,7 +4,9 @@
 pub mod auth;
 pub mod body;
 pub mod editor;
+pub mod environments;
 pub mod json;
 pub mod query;
 pub mod tabs;
 pub mod tree;
+pub mod variables;
