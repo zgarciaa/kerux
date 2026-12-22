@@ -5,9 +5,9 @@
 use gpui_kit::{App, KeyBinding};
 
 use crate::{
-    CancelRename, CloseTab, ConfirmRename, DeleteSelected, FocusUrl, NewRequest, OpenSelected,
-    RenameSelected, SaveRequest, SelectChild, SelectNext, SelectParent, SelectPrevious, Send,
-    SwitchEnvironment, collection_view, request_view, shell,
+    Cancel, CancelRename, CloseTab, ConfirmRename, DeleteSelected, FocusUrl, NewRequest,
+    OpenSelected, RenameSelected, SaveRequest, SelectChild, SelectNext, SelectParent,
+    SelectPrevious, Send, SwitchEnvironment, collection_view, request_view, shell,
 };
 
 /// GPUI's static `KeyBinding::new` does not resolve the `secondary-` alias,
@@ -39,6 +39,10 @@ pub(crate) const DELETE: &str = if cfg!(target_os = "macos") {
 pub(crate) fn bind(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(SEND, Send, Some(request_view::KEY_CONTEXT)),
+        KeyBinding::new("escape", Cancel, Some(request_view::KEY_CONTEXT)),
+        // From the tree too: they are the active tab's.
+        KeyBinding::new(SEND, Send, Some(shell::KEY_CONTEXT)),
+        KeyBinding::new("escape", Cancel, Some(shell::KEY_CONTEXT)),
         KeyBinding::new(CLOSE_TAB, CloseTab, Some(shell::KEY_CONTEXT)),
         // Moving in the tree, as in any list.
         KeyBinding::new("up", SelectPrevious, Some(collection_view::KEY_CONTEXT)),

@@ -7,16 +7,19 @@
 //! every input, those that do not resolve in red. The Body section is in
 //! [`body`], the Auth section in [`crate::auth_editor`].
 //!
-//! Send hands the request to the `HttpClient` (the engine thread in the app)
-//! and awaits its handle in a foreground task, so the UI thread never waits
-//! on the network. Cancel aborts it. The body is indexed on the background
-//! executor and shown in the response viewer.
+//! Send resolves the request on the background executor, where its secrets
+//! are read, hands it to the `HttpClient` (the engine thread in the app) and
+//! awaits its handle in a foreground task, so the UI thread never waits on
+//! the keychain or the network. Cancel aborts it. What was sent goes in the
+//! history, whatever came of it. The response's asserts are checked and its
+//! body is indexed on the background executor; [`response`] shows them.
 
 mod body;
+mod response;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::SystemTime;
 
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Theme,
@@ -30,20 +33,25 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, AsyncApp, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle,
     Focusable, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    UnderlineStyle, UniformListScrollHandle, WeakEntity, Window, div, px, relative, uniform_list,
+    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    UnderlineStyle, UniformListScrollHandle, WeakEntity, Window, div, px, relative,
 };
 use kerux_core::app::Draft;
+use kerux_core::asserts;
+use kerux_core::history::Entry;
 use kerux_core::model::{Method, Request};
 use kerux_core::view::auth::{EditorPlace, Kind as AuthKind};
 use kerux_core::view::editor::{self, Edit, Resolvable, Rows, editor_url};
 use kerux_core::view::json::{Formatter, Layout, LineIndex, Step};
-use kerux_core::{Canceller, HttpClient, HttpError, PreparedRequest, Response};
+use kerux_core::{Canceller, HttpError, NotSent, Response, SendPlace};
 
 use crate::auth_editor::{AuthChanged, AuthEditor, Owner, SetSecret};
 use crate::response_viewer::{BENCH_SCROLL_STEPS, Viewer};
+use crate::sender::Sender;
 use crate::split::{DragEditor, Layout as SplitLayout, editor_handle};
 use crate::{Cancel, Send, bench};
+
+pub(crate) use response::ResponseTab;
 
 /// Key context of the request view, for key bindings.
 pub(crate) const KEY_CONTEXT: &str = "RequestView";
@@ -59,22 +67,22 @@ pub struct SendRequested {
     pub url: SharedString,
 }
 
+/// Emitted when a request could not be added to the history: why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NotRecorded(pub(crate) String);
+
 /// Where the view's request is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RequestState {
     /// Nothing sent yet.
     Idle,
-    /// Sent; the response has not arrived.
+    /// Being resolved, or sent; the response has not arrived.
     Sending,
-    /// A response arrived; its body is in the viewer.
-    Received {
-        status: u16,
-        bytes: usize,
-        elapsed: Duration,
-        /// The body was cut at the client's cap.
-        truncated: bool,
-    },
-    /// The request failed.
+    /// A response arrived; it is in the viewer.
+    Received,
+    /// Nothing was sent: a variable or a secret has no value.
+    NotSent(SharedString),
+    /// The request was sent and no response came.
     Failed(SharedString),
     Cancelled,
 }
@@ -85,53 +93,29 @@ impl RequestState {
         match self {
             RequestState::Idle => "idle",
             RequestState::Sending => "sending",
-            RequestState::Received { .. } => "received",
+            RequestState::Received => "received",
+            RequestState::NotSent(_) => "not-sent",
             RequestState::Failed(_) => "failed",
             RequestState::Cancelled => "cancelled",
         }
     }
-
-    fn finished(result: &Result<Response, HttpError>) -> Self {
-        match result {
-            Ok(response) => RequestState::Received {
-                status: response.status,
-                bytes: response.body.len(),
-                elapsed: response.timings.total,
-                truncated: response.truncated,
-            },
-            Err(err) if err.is_cancelled() => RequestState::Cancelled,
-            Err(err) => RequestState::Failed(err.to_string().into()),
-        }
-    }
-
-    /// What the response pane says.
-    fn message(&self) -> SharedString {
-        match self {
-            RequestState::Idle => "Send a request to see the response here.".into(),
-            RequestState::Sending => "Sending…".into(),
-            RequestState::Received {
-                status,
-                bytes,
-                elapsed,
-                truncated,
-            } => {
-                let cut = if *truncated {
-                    " (truncated at the 100 MiB cap)"
-                } else {
-                    ""
-                };
-                format!("{status} · {bytes} bytes{cut} · {} ms", elapsed.as_millis()).into()
-            }
-            RequestState::Failed(why) => why.clone(),
-            RequestState::Cancelled => "Cancelled.".into(),
-        }
-    }
 }
 
-/// The request being sent: the task that awaits it and its canceller.
+/// The request being sent. Dropping it cancels the request; the task that
+/// awaits it goes on, to put it in the history.
 struct InFlight {
-    canceller: Canceller,
-    _task: Task<()>,
+    /// Tells it from the ones sent before by the same view.
+    id: u64,
+    /// `None` while its variables are resolved: nothing was sent yet.
+    canceller: Option<Canceller>,
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        if let Some(canceller) = &self.canceller {
+            canceller.cancel();
+        }
+    }
 }
 
 /// The section shown under the URL.
@@ -205,18 +189,23 @@ pub struct RequestView {
     /// The variables that resolve where the request is, for highlighting,
     /// and the auth it inherits.
     place: Arc<EditorPlace>,
-    client: Arc<dyn HttpClient>,
+    /// What sending takes from the collection.
+    send_place: SendPlace,
+    sender: Sender,
     split: Entity<SplitLayout>,
     state: RequestState,
     in_flight: Option<InFlight>,
+    /// Requests sent so far.
+    sends: u64,
     viewer: Option<Viewer>,
+    response_tab: ResponseTab,
     _subscriptions: Vec<Subscription>,
 }
 
 impl RequestView {
     /// A view that edits `request`.
     pub(crate) fn new(
-        client: Arc<dyn HttpClient>,
+        sender: Sender,
         split: Entity<SplitLayout>,
         request: Request,
         window: &mut Window,
@@ -278,11 +267,14 @@ impl RequestView {
             body,
             auth: None,
             place: Arc::default(),
-            client,
+            send_place: SendPlace::default(),
+            sender,
             split,
             state: RequestState::Idle,
             in_flight: None,
+            sends: 0,
             viewer: None,
+            response_tab: ResponseTab::Body,
             _subscriptions: vec![on_url, on_method, on_theme],
         };
         this.sync_rows(Rows::Params, window, cx);
@@ -294,6 +286,25 @@ impl RequestView {
     /// Where the request is.
     pub fn state(&self) -> &RequestState {
         &self.state
+    }
+
+    /// Whether a request went to the client and has not ended, for tests.
+    #[cfg(test)]
+    pub(crate) fn is_sent(&self) -> bool {
+        let in_flight = self.in_flight.as_ref();
+        in_flight.is_some_and(|sent| sent.canceller.is_some())
+    }
+
+    /// The response on screen, for tests.
+    #[cfg(test)]
+    pub(crate) fn response(&self) -> Option<&Response> {
+        self.viewer.as_ref().map(|viewer| &*viewer.response)
+    }
+
+    /// The tab of the response pane, for tests.
+    #[cfg(test)]
+    pub(crate) fn response_tab(&self) -> ResponseTab {
+        self.response_tab
     }
 
     /// The request the editor shows.
@@ -393,6 +404,12 @@ impl RequestView {
     /// `None` without a collection.
     pub(crate) fn set_root(&mut self, root: Option<PathBuf>) {
         self.body.set_root(root);
+    }
+
+    /// What the request is sent with: its folders, the active environment
+    /// and the cookies.
+    pub(crate) fn set_send_place(&mut self, place: SendPlace) {
+        self.send_place = place;
     }
 
     /// Marks the variables in every input again.
@@ -859,72 +876,81 @@ impl RequestView {
     }
 
     fn on_cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
-        self.cancel(cx);
+        // Esc with nothing to cancel is for whoever else wants it.
+        if !self.cancel(cx) {
+            cx.propagate();
+        }
     }
 
-    /// Sends the method and URL in the bar. A request still in flight is
-    /// cancelled first.
-    fn send(&mut self, cx: &mut Context<Self>) {
-        let request = SendRequested {
+    /// Sends the request in the editor, saved or not. A request still in
+    /// flight is cancelled first.
+    pub(crate) fn send(&mut self, cx: &mut Context<Self>) {
+        cx.emit(SendRequested {
             method: self.method().to_owned().into(),
             url: self.url.read(cx).value().trim().to_string().into(),
-        };
-        cx.emit(request.clone());
-
-        if let Some(in_flight) = self.in_flight.take() {
-            in_flight.canceller.cancel();
-        }
+        });
         // The previous response goes, and its memory with it.
         self.viewer = None;
-        let handle = self.client.send(PreparedRequest::new(
-            request.method.to_string(),
-            request.url.to_string(),
-        ));
-        let canceller = handle.canceller();
-        let task = cx.spawn(async move |this, cx| {
-            let result = handle.await;
-            // Gone if the view was closed meanwhile.
-            let _ = this.update(cx, |this, cx| {
-                this.in_flight = None;
-                this.state = RequestState::finished(&result);
-                if let Ok(response) = result {
-                    this.show_body(response.body, cx);
-                }
-                cx.notify();
-            });
-        });
+        self.sends += 1;
+        let id = self.sends;
+        // Dropping the one before cancels it.
         self.in_flight = Some(InFlight {
-            canceller,
-            _task: task,
+            id,
+            canceller: None,
         });
         self.state = RequestState::Sending;
         cx.notify();
+
+        let sender = self.sender.clone();
+        let place = self.send_place.clone();
+        let request = self.request.clone();
+        // Detached: a request that was cancelled, or whose tab was closed,
+        // still goes in the history.
+        cx.spawn(async move |this, cx| send_request(this, id, sender, place, request, cx).await)
+            .detach();
+    }
+
+    /// The request `id`, unless another one was sent or it was cancelled.
+    fn in_flight(&mut self, id: u64) -> Option<&mut InFlight> {
+        self.in_flight.as_mut().filter(|sent| sent.id == id)
+    }
+
+    /// The request `id` ended: shows `state`. Returns false when the view
+    /// does not wait for it any more.
+    fn finish(&mut self, id: u64, state: RequestState, cx: &mut Context<Self>) -> bool {
+        let Some(sent) = self.in_flight(id) else {
+            return false;
+        };
+        // It ended: there is nothing to cancel.
+        sent.canceller = None;
+        self.in_flight = None;
+        self.state = state;
+        bench::ack_after_next_frame_with("ended", String::new());
+        cx.notify();
+        true
     }
 
     /// Cancels the request in flight, if any. The view shows it at once,
     /// without waiting for the engine. Returns whether there was one.
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(in_flight) = self.in_flight.take() else {
+        if self.in_flight.take().is_none() {
             return false;
-        };
-        // Dropping the task would cancel too, but only when the executor
-        // gets to it; this aborts the engine's task now.
-        in_flight.canceller.cancel();
+        }
         self.state = RequestState::Cancelled;
         cx.notify();
         true
     }
 
-    /// Opens the viewer on `body` and starts indexing it in the background.
-    fn show_body(&mut self, body: Vec<u8>, cx: &mut Context<Self>) {
-        // Moving the Vec into the Arc moves its buffer, not its bytes.
-        let body = Arc::new(body);
+    /// Opens the viewer on `response` and starts indexing its body in the
+    /// background.
+    fn show_response(&mut self, response: Arc<Response>, cx: &mut Context<Self>) {
         let format = cx.spawn({
-            let body = body.clone();
-            async move |this, cx| format_body(this, body, cx).await
+            let response = response.clone();
+            async move |this, cx| format_body(this, response, cx).await
         });
         self.viewer = Some(Viewer {
-            body,
+            response,
+            tests: None,
             index: LineIndex::pretty_in_progress(),
             scroll: UniformListScrollHandle::new(),
             first_lines_shown: false,
@@ -941,12 +967,15 @@ impl RequestView {
         cx.notify();
     }
 
-    /// Bench op `send <url>`: puts `url` in the bar and sends it.
+    /// Bench op `send <url>`: puts `url` in the bar, if there is one, and
+    /// sends the request.
     pub(crate) fn bench_send(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.url
-            .update(cx, |input, cx| input.set_value(url.to_owned(), window, cx));
-        editor::apply(&mut self.request, Edit::Url(url.to_owned()));
-        self.sync_rows(Rows::Params, window, cx);
+        if !url.is_empty() {
+            self.url
+                .update(cx, |input, cx| input.set_value(url.to_owned(), window, cx));
+            editor::apply(&mut self.request, Edit::Url(url.to_owned()));
+            self.sync_rows(Rows::Params, window, cx);
+        }
         self.send(cx);
     }
 
@@ -995,19 +1024,108 @@ impl RequestView {
     }
 }
 
-/// Indexes `body` a chunk at a time on the background executor, adding the
-/// lines to the view's viewer after each chunk so the first ones show while
-/// the rest is still being indexed. A body that is not JSON is indexed as
+/// Sends `request` for the view, which knows it as `id`: resolves it, waits
+/// for its response, shows it, checks its asserts and records it.
+async fn send_request(
+    this: WeakEntity<RequestView>,
+    id: u64,
+    sender: Sender,
+    place: SendPlace,
+    request: Request,
+    cx: &mut AsyncApp,
+) {
+    let prepared = cx
+        .background_spawn({
+            let sender = sender.clone();
+            async move {
+                let prepared = sender.prepare(&place, request)?;
+                Ok::<_, NotSent>((prepared.clone(), prepared))
+            }
+        })
+        .await;
+    let (sending, prepared) = match prepared {
+        Ok(prepared) => prepared,
+        Err(why) => {
+            let state = RequestState::NotSent(why.to_string().into());
+            let _ = this.update(cx, |this, cx| this.finish(id, state, cx));
+            return;
+        }
+    };
+    let sent = this.update(cx, |this, _| {
+        // Cancelled, sent again or closed meanwhile: it is not sent.
+        let in_flight = this.in_flight(id)?;
+        let sent_at = SystemTime::now();
+        let handle = sender.client.send(sending);
+        in_flight.canceller = Some(handle.canceller());
+        Some((handle, sent_at))
+    });
+    let Ok(Some((handle, sent_at))) = sent else {
+        return;
+    };
+    let result = handle.await;
+
+    // The entry holds up to 1 MiB of the bodies, searched for secrets.
+    let (result, entry, prepared) = cx
+        .background_spawn(async move {
+            let entry = Entry::new(&prepared, &result, sent_at);
+            (result.map(Arc::new), entry, prepared)
+        })
+        .await;
+    let response = result.as_ref().ok().cloned();
+    let shown = this.update(cx, |this, cx| {
+        let shown = this.finish(id, finished(&result), cx);
+        if let Ok(response) = result
+            && shown
+        {
+            this.show_response(response, cx);
+        }
+        shown
+    });
+    if let Some(response) = response
+        && matches!(shown, Ok(true))
+    {
+        let checked = response.clone();
+        let tests = cx
+            .background_spawn(async move { asserts::check(&prepared, &checked) })
+            .await;
+        let _ = this.update(cx, |this, cx| {
+            let viewer = this.viewer.as_mut();
+            if let Some(viewer) = viewer.filter(|v| Arc::ptr_eq(&v.response, &response)) {
+                viewer.tests = Some(tests);
+                cx.notify();
+            }
+        });
+    }
+    let recorded = cx
+        .background_spawn(async move { sender.history.record(entry) })
+        .await;
+    if let Err(why) = recorded {
+        let _ = this.update(cx, |_, cx| cx.emit(NotRecorded(why.to_string())));
+    }
+}
+
+/// What the view shows of a request that ended.
+fn finished(result: &Result<Arc<Response>, HttpError>) -> RequestState {
+    match result {
+        Ok(_) => RequestState::Received,
+        Err(err) if err.is_cancelled() => RequestState::Cancelled,
+        Err(err) => RequestState::Failed(err.to_string().into()),
+    }
+}
+
+/// Indexes the body of `response` a chunk at a time on the background
+/// executor, adding the lines to the view's viewer after each chunk so the
+/// first ones show while the rest is still being indexed. A body that is not JSON is indexed as
 /// raw lines instead. Stops if the viewer is closed or replaced.
-async fn format_body(this: WeakEntity<RequestView>, body: Arc<Vec<u8>>, cx: &mut AsyncApp) {
+async fn format_body(this: WeakEntity<RequestView>, response: Arc<Response>, cx: &mut AsyncApp) {
     let mut formatter = Formatter::new();
     loop {
         let (next, lines, step) = cx
             .background_spawn({
-                let body = body.clone();
+                let response = response.clone();
                 async move {
                     let mut lines = Vec::new();
-                    let step = formatter.step(&body, &mut lines);
+                    let step = formatter.step(&response.body, &mut lines);
                     (formatter, lines, step)
                 }
             })
@@ -1015,9 +1133,9 @@ async fn format_body(this: WeakEntity<RequestView>, body: Arc<Vec<u8>>, cx: &mut
         formatter = next;
         let raw = match step {
             Step::Invalid(_) => {
-                let body = body.clone();
+                let response = response.clone();
                 Some(
-                    cx.background_spawn(async move { LineIndex::raw(&body) })
+                    cx.background_spawn(async move { LineIndex::raw(&response.body) })
                         .await,
                 )
             }
@@ -1027,7 +1145,7 @@ async fn format_body(this: WeakEntity<RequestView>, body: Arc<Vec<u8>>, cx: &mut
             let Some(viewer) = this
                 .viewer
                 .as_mut()
-                .filter(|viewer| Arc::ptr_eq(&viewer.body, &body))
+                .filter(|viewer| Arc::ptr_eq(&viewer.response, &response))
             else {
                 return false;
             };
@@ -1130,6 +1248,7 @@ fn dispatch(
 
 impl EventEmitter<SendRequested> for RequestView {}
 impl EventEmitter<SetSecret> for RequestView {}
+impl EventEmitter<NotRecorded> for RequestView {}
 
 impl Focusable for RequestView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -1142,7 +1261,6 @@ impl Render for RequestView {
         self.bench_scroll_step(window);
         self.show_auth(window, cx);
         let ratio = relative(self.split.read(cx).editor_ratio);
-        let theme = cx.theme();
         let focus_handle = self.focus_handle.clone();
         // While a request is in flight the button cancels it.
         let button = if self.in_flight.is_some() {
@@ -1175,57 +1293,7 @@ impl Render for RequestView {
             .child(button);
 
         let sections = self.render_sections(cx);
-        let pane = div().flex().flex_col().flex_1().min_h_0().overflow_hidden();
-        let response = match &self.viewer {
-            Some(viewer) => {
-                let header = div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .text_color(theme.muted_foreground)
-                    .child(format!("{} · {}", self.state.message(), viewer.status()))
-                    .child(
-                        div().debug_selector(|| "close-button".into()).child(
-                            Button::new("close-response")
-                                .ghost()
-                                .label("Close")
-                                .on_click(cx.listener(|this, _, _, cx| this.close_response(cx))),
-                        ),
-                    );
-                let lines = uniform_list(
-                    "response-lines",
-                    viewer.len(),
-                    cx.processor(|this, range, _, cx| {
-                        this.viewer
-                            .as_ref()
-                            .map(|viewer| viewer.render_lines(range, cx))
-                            .unwrap_or_default()
-                    }),
-                )
-                .track_scroll(&viewer.scroll)
-                .size_full();
-                pane.child(header).child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .px_3()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(theme.mono_font_size)
-                        .child(lines),
-                )
-            }
-            None => pane
-                .items_center()
-                .justify_center()
-                .text_color(theme.muted_foreground)
-                .child(self.state.message()),
-        };
+        let response = self.render_response(cx);
 
         div()
             .id("request-view")
@@ -1268,12 +1336,14 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::task::{Poll, Waker};
+    use std::time::Duration;
     use std::{cell::RefCell, rc::Rc};
 
     use gpui_kit::component::{IndexPath, Root};
     use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext};
     use kerux_core::app::State;
-    use kerux_core::{HttpErrorKind, RequestHandle, Timings};
+    use kerux_core::view::response::Summary;
+    use kerux_core::{HttpClient, HttpErrorKind, PreparedRequest, RequestHandle, Timings};
 
     use super::*;
 
@@ -1356,7 +1426,7 @@ mod tests {
             let request = cx.new(|cx| {
                 let split = cx.new(|_| SplitLayout::new(&State::default()));
                 RequestView::new(
-                    client.clone(),
+                    Sender::for_tests(client.clone()),
                     split,
                     Draft::default().to_request(""),
                     window,
@@ -1453,9 +1523,10 @@ mod tests {
         click("send-button", cx);
         assert_eq!(state(&view, cx), RequestState::Sending);
         assert_eq!(client.sent(), 1);
+        let sent = client.request(0);
         assert_eq!(
-            client.request(0),
-            PreparedRequest::new("GET", "http://localhost:8787/hang")
+            (sent.method.as_str(), sent.url.as_str()),
+            ("GET", "http://localhost:8787/hang")
         );
 
         // While sending, the button cancels.
@@ -1485,14 +1556,14 @@ mod tests {
             }),
         );
         cx.run_until_parked();
+        assert_eq!(state(&view, cx), RequestState::Received);
+        let summary = cx.update(|_, cx| {
+            let viewer = view.read(cx).viewer.as_ref().unwrap();
+            Summary::of(&viewer.response)
+        });
         assert_eq!(
-            state(&view, cx),
-            RequestState::Received {
-                status: 200,
-                bytes: 2,
-                elapsed: Duration::from_millis(7),
-                truncated: false,
-            }
+            (summary.status.as_str(), summary.time.as_str()),
+            ("200", "7.00 ms")
         );
         assert!(!client.aborted(1));
     }
@@ -1584,12 +1655,15 @@ mod tests {
         let (view, _sent, client, cx) = open(cx);
         cx.simulate_input("http://localhost:8787/json/2");
         receive(b"[1]", &client, cx);
-        let body = cx.update(|_, cx| view.read(cx).viewer.as_ref().unwrap().body.clone());
+        let response = cx.update(|_, cx| {
+            let viewer = view.read(cx).viewer.as_ref().unwrap();
+            viewer.response.clone()
+        });
         click("close-button", cx);
         assert_eq!(shown_lines(&view, cx), None);
         assert_eq!(state(&view, cx), RequestState::Idle);
-        // The view held the only other reference to the body.
-        assert_eq!(Arc::strong_count(&body), 1);
+        // The view held the only other reference to it.
+        assert_eq!(Arc::strong_count(&response), 1);
 
         receive(b"[2]", &client, cx);
         assert_eq!(shown_lines(&view, cx).unwrap(), ["[", "  2", "]"]);
@@ -1611,6 +1685,43 @@ mod tests {
             state(&view, cx),
             RequestState::Failed("http://127.0.0.1:1/: network error: connection reset".into())
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_request_cancelled_while_it_is_resolved_is_not_sent(cx: &mut TestAppContext) {
+        let (view, _sent, client, cx) = open(cx);
+        cx.simulate_input("http://localhost:8787/");
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.send(cx);
+                assert!(view.cancel(cx));
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(client.sent(), 0);
+        assert_eq!(state(&view, cx), RequestState::Cancelled);
+    }
+
+    #[gpui_kit::test]
+    fn dropping_the_view_cancels_its_request(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let client = Arc::new(FakeClient::default());
+        let (view, cx) = cx.add_window_view(|_, _| gpui_kit::Empty);
+        let request = cx.update(|window, cx| {
+            let split = cx.new(|_| SplitLayout::new(&State::default()));
+            let mut request = Request::new("");
+            request.url = "http://localhost:8787/hang".into();
+            let sender = Sender::for_tests(client.clone());
+            let request = cx.new(|cx| RequestView::new(sender, split, request, window, cx));
+            request.update(cx, |view, cx| view.send(cx));
+            request
+        });
+        cx.run_until_parked();
+        assert_eq!((client.sent(), client.aborted(0)), (1, false));
+        cx.update(|_, _| drop(request));
+        cx.run_until_parked();
+        assert!(client.aborted(0));
+        drop(view);
     }
 
     #[gpui_kit::test]

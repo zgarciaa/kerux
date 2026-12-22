@@ -35,3 +35,5 @@ libc.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+# The tests that send requests: bench-server.
+xtask.workspace = true

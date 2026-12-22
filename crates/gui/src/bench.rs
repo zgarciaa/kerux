@@ -15,7 +15,8 @@
 //! Ops:
 //!
 //! - `stats`: `frame_max_us` and `frames` since the previous `stats`.
-//! - `send <url>`: puts the URL in the bar and sends it (GET).
+//! - `send <url>`: puts the URL in the bar and sends the active tab's
+//!   request; without one, sends it as it is.
 //! - `cancel`: cancels the request in flight.
 //! - `scroll-end`: scrolls the response to its last line in
 //!   `BENCH_SCROLL_STEPS` jumps, one per frame; acked after the frame that
@@ -38,6 +39,8 @@
 //! - `scale <percent> <window>`: draws the window as on a monitor with that
 //!   scale (Windows only; `window` is its handle).
 //! - `section <params|headers|body|auth>`: shows that section of the active tab.
+//! - `response <body|headers|cookies|timings|tests>`: shows that tab of the
+//!   response.
 //! - `environment <stem>`: makes that environment of the open collection the
 //!   active one.
 //! - `environments`, `variables <folder>`: opens the dialog of the
@@ -58,15 +61,16 @@
 //! state=cancelled`): the ack means the UI shows the result.
 //!
 //! After a `send`, the app also acks on its own, each after the present of
-//! the frame that shows it: `first-lines` once the viewer shows its first
-//! lines, and `formatted` once the whole body is indexed (`lines=<n>
-//! layout=pretty|raw`).
+//! the frame that shows it: `ended` once it ended, with or without a response
+//! (its `state` says which; not after a `cancel`), `first-lines` once the
+//! viewer shows its first lines, and `formatted` once the whole body is
+//! indexed (`lines=<n> layout=pretty|raw`).
 //!
 //! `KERUX_BENCH_RUNTIME=multi-thread` runs the engine's tokio runtime with 2
 //! workers instead of the default current-thread one, to compare the two
 //! (milestone 5).
 //!
-//! The settings and the window state are kept in the folder
+//! The settings, the window state and the history are kept in the folder
 //! `KERUX_BENCH_DATA` names, and nowhere without it.
 //!
 //! Without `KERUX_BENCH=1` none of this runs: the shell adds no element, no
@@ -88,7 +92,7 @@ use gpui_kit::{
 use kerux_core::app::ThemeChoice;
 use kerux_http::Flavor;
 
-use crate::request_view::Section;
+use crate::request_view::{ResponseTab, Section};
 use crate::{RequestView, Shell, shell::Panel};
 
 /// Whether bench mode is on (`KERUX_BENCH=1`), read once.
@@ -525,6 +529,16 @@ fn run_op(op: Op<'_>, target: &Target, cx: &mut App) {
             target
                 .request(cx)
                 .update(cx, |view, cx| view.show_section(section, cx));
+        }
+        "response" => {
+            let tab = ResponseTab::ALL
+                .into_iter()
+                .find(|tab| tab.id() == op.args)
+                .unwrap_or(ResponseTab::Body);
+            ack_after_next_frame("response");
+            target
+                .request(cx)
+                .update(cx, |view, cx| view.show_response_tab(tab, cx));
         }
         "environment" => {
             let stem = op.args.to_owned();

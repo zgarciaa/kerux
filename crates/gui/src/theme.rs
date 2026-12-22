@@ -9,6 +9,7 @@ use gpui_kit::component::highlighter::HighlightThemeStyle;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeConfig, ThemeMode};
 use gpui_kit::{App, Hsla, Rgba, SharedString, WindowAppearance, px};
 use kerux_core::app::{Settings, ThemeChoice};
+use kerux_core::view::response::StatusClass;
 
 /// The colors of a theme, as `#rrggbb`. What gpui-component derives from
 /// these (a hovered menu item, a table stripe) is not listed.
@@ -269,6 +270,18 @@ pub(crate) fn method_color(method: &str, cx: &App) -> Hsla {
         "PATCH" => theme.magenta,
         "DELETE" => theme.red,
         _ => theme.muted_foreground,
+    }
+}
+
+/// The color of a response's status.
+pub(crate) fn status_color(class: StatusClass, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    match class {
+        StatusClass::Success => theme.green,
+        StatusClass::Redirect => theme.blue,
+        StatusClass::ClientError => theme.yellow,
+        StatusClass::ServerError => theme.red,
+        StatusClass::Other => theme.muted_foreground,
     }
 }
 
