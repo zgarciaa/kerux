@@ -96,7 +96,7 @@ The slug rule, applied to the name:
    to NFC); replace every run of other characters by one `-`.
 3. Trim `-` from both ends and cut to 60 bytes at a character boundary
    (trimming `-` again).
-4. An empty result becomes `request` (or `folder`).
+4. An empty result becomes `request` (or `folder`, or `environment`).
 5. A result that is a reserved name gets `-1`: `collection` at the top
    level, `folder` inside a folder, `environments` at the top level, and the
    Windows device names `con`, `prn`, `aux`, `nul`, `com1`–`com9`,
@@ -432,7 +432,15 @@ admin_password = { secret = true, env = "CI_ADMIN_PASSWORD" }
 
 `environments/<slug>.toml`, one per environment. The active environment is
 local app state, never stored in the collection
-([Q20](open-questions.md#q20)). Keys in this order:
+([Q20](open-questions.md#q20)).
+
+The file name comes from the name when Kerux creates the environment (the
+[slug rule](#file-names), among the other environments) and does not follow a
+rename: its stem is what `kerux run --env` takes and what the keychain
+entries of the environment's secrets are named after
+([Q37](open-questions.md#q37)).
+
+Keys in this order:
 
 | Key | Type | Required | Meaning |
 |---|---|---|---|

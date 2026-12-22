@@ -3,7 +3,8 @@
 //! environments, set secrets (milestone 11), and create a whole collection
 //! from an import (milestone 18). What an editor saves goes through the
 //! commands that keep its credentials out of the files (Phase 2, milestone
-//! 8). Each one writes
+//! 8), and so do variables; environments are created, duplicated and deleted
+//! (milestone 9). Each one writes
 //! through a [`Storage`] and keeps the in-memory [`Collection`] in step with
 //! the disk, so the GUI and the CLI share one implementation of the spec's
 //! rules: file names from the slug rule, `order` lists
@@ -32,6 +33,7 @@
 
 mod create;
 mod credentials;
+mod variables;
 
 use std::fmt;
 use std::path::Path;
@@ -48,6 +50,7 @@ use crate::storage::{
 use crate::vars::{Keychain, SecretKey};
 
 pub use create::{Created, SecretValue};
+pub use variables::{EditedVariables, VariablesFile, VariablesPlace};
 
 /// The extension of request files.
 const REQUEST_EXT: &str = ".toml";
@@ -87,6 +90,8 @@ pub enum CommandError {
     Io { path: String, message: String },
     /// `name` is not a variable name.
     InvalidName { name: String },
+    /// `name` is a secret in a folder's variables, which cannot have any.
+    SecretInFolder { name: String },
     /// The keychain refused; nothing was written.
     Keychain { message: String },
     /// The folder for a new collection holds something.
@@ -115,6 +120,11 @@ impl fmt::Display for CommandError {
             CommandError::InvalidName { name } => write!(
                 f,
                 "`{name}` is not a variable name: names match [A-Za-z_][A-Za-z0-9_.-]*"
+            ),
+            CommandError::SecretInFolder { name } => write!(
+                f,
+                "`{name}` cannot be a secret: secrets are declared in the collection or an \
+                 environment"
             ),
             CommandError::Keychain { message } => write!(f, "keychain: {message}"),
             CommandError::NotEmpty { path } => write!(

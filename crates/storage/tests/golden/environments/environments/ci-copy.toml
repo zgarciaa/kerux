@@ -1,0 +1,6 @@
+name = "CI copy"
+
+[variables]
+admin_password = { secret = true, env = "CI_ADMIN_PASSWORD" }
+api_token = { secret = true }
+base_url = "http://127.0.0.1:8787"

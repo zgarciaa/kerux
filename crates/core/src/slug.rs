@@ -24,6 +24,30 @@ const DEVICE_NAMES: [&str; 22] = [
 /// `folder` when nothing is left, and `-1` after a reserved name. `top` says
 /// whether the entry is at the top level of the collection.
 pub fn slug(name: &str, kind: EntryKind, top: bool) -> String {
+    let empty = match kind {
+        EntryKind::Request => "request",
+        EntryKind::Folder => "folder",
+    };
+    let mut out = words(name, empty);
+    if is_reserved(&out, top) {
+        out.push_str("-1");
+    }
+    out
+}
+
+/// The slug of an environment's `name`, the stem of its file: as [`slug`],
+/// with `environment` when nothing is left. The layout reserves no name in
+/// `environments/`.
+pub fn environment_slug(name: &str) -> String {
+    let mut out = words(name, "environment");
+    if DEVICE_NAMES.contains(&out.as_str()) {
+        out.push_str("-1");
+    }
+    out
+}
+
+/// Steps 1 to 4 of the rule; `empty` when nothing is left.
+fn words(name: &str, empty: &str) -> String {
     let lower = name.to_lowercase();
     let mut out = String::with_capacity(lower.len());
     let mut dash = false;
@@ -47,13 +71,7 @@ pub fn slug(name: &str, kind: EntryKind, top: bool) -> String {
         out.truncate(out.trim_end_matches('-').len());
     }
     if out.is_empty() {
-        out.push_str(match kind {
-            EntryKind::Request => "request",
-            EntryKind::Folder => "folder",
-        });
-    }
-    if is_reserved(&out, top) {
-        out.push_str("-1");
+        out.push_str(empty);
     }
     out
 }
@@ -105,6 +123,19 @@ mod tests {
         assert_eq!(slug("", EntryKind::Folder, true), "folder");
         // Step 4 gives `folder`, which step 5 reserves inside a folder.
         assert_eq!(slug("", EntryKind::Folder, false), "folder-1");
+    }
+
+    #[test]
+    fn environments_have_their_own_empty_name_and_no_layout_names() {
+        for (name, stem) in [
+            ("CI (staging)", "ci-staging"),
+            ("???", "environment"),
+            ("Folder", "folder"),
+            ("Collection", "collection"),
+            ("NUL", "nul-1"),
+        ] {
+            assert_eq!(environment_slug(name), stem);
+        }
     }
 
     #[test]

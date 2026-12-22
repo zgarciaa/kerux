@@ -12,7 +12,7 @@ use crate::storage::OpenError;
 
 /// Files and directories by path, and a log of what was done to them.
 #[derive(Default)]
-struct Fake {
+pub(super) struct Fake {
     state: Mutex<State>,
 }
 
@@ -24,11 +24,11 @@ struct State {
 }
 
 impl Fake {
-    fn log(&self) -> Vec<String> {
+    pub(super) fn log(&self) -> Vec<String> {
         std::mem::take(&mut self.state.lock().unwrap().log)
     }
 
-    fn file(&self, path: &str, revision: Revision) {
+    pub(super) fn file(&self, path: &str, revision: Revision) {
         self.state
             .lock()
             .unwrap()
@@ -173,7 +173,7 @@ fn request(name: &str) -> Request {
     }
 }
 
-fn rev(path: &str) -> Revision {
+pub(super) fn rev(path: &str) -> Revision {
     Revision::of(path.as_bytes())
 }
 
@@ -258,7 +258,7 @@ fn names(items: &[Item]) -> Vec<String> {
     items.iter().map(Item::order_name).collect()
 }
 
-fn folder<'c>(collection: &'c Collection, dir: &str) -> &'c Folder {
+pub(super) fn folder<'c>(collection: &'c Collection, dir: &str) -> &'c Folder {
     let mut items = &collection.items;
     let mut found = None;
     for segment in dir.split('/') {
@@ -693,14 +693,14 @@ fn names_and_paths_are_checked() {
     assert!(fake.log().is_empty());
 }
 
-mod secrets {
+pub(super) mod secrets {
     use super::*;
     use crate::model::{Environment, EnvironmentEntry, SecretRef, Sensitive, Variable};
     use crate::vars::{Keychain, MemoryKeychain, SecretKey};
 
     /// `setup()` with `api_key = "plain"` in the collection file and an
     /// environment `ci` that declares `token` as a secret mapped to `CI_TOKEN`.
-    fn with_variables() -> (Fake, Collection) {
+    pub(in crate::commands) fn with_variables() -> (Fake, Collection) {
         let (fake, mut c) = setup();
         c.file
             .variables
@@ -919,6 +919,17 @@ mod secrets {
             auth,
             ..request(name)
         }
+    }
+
+    /// Every secret the keychain has, as `environment/name = value`.
+    pub(in crate::commands) fn all_keys(keychain: &MemoryKeychain) -> Vec<String> {
+        let entries = keychain.entries.lock().unwrap();
+        entries
+            .iter()
+            .map(|((_, environment, name), value)| {
+                format!("{environment}/{name} = {}", value.expose())
+            })
+            .collect()
     }
 
     /// Every secret the keychain has, as `name = value`.
