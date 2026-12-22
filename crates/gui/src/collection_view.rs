@@ -14,7 +14,8 @@
 //! collection loads again from disk.
 //!
 //! The auth of a folder and of the collection is set in a dialog, from
-//! their menus (milestone 8).
+//! their menus (milestone 8), and so are their variables; the environments
+//! have a dialog of their own, and one of them is active (milestone 9).
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -40,17 +41,20 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
     WeakEntity, Window, div, px, uniform_list,
 };
-use kerux_core::commands::{CommandError, Commands};
-use kerux_core::model::{Auth, Collection, EntryKind, Item, Request, Variables};
+use kerux_core::commands::{CommandError, Commands, VariablesPlace};
+use kerux_core::model::{Auth, Collection, EntryKind, Item, Request, Variable, Variables};
 use kerux_core::vars::{Keychain, Scope};
 use kerux_core::view::auth::EditorPlace;
+use kerux_core::view::environments;
 use kerux_core::view::tree::{Destination, Move, NodeKind, Place, Tree};
+use kerux_core::view::variables::{Drafts, Save};
 use kerux_core::{OpenError, Storage, Trash};
 use kerux_storage::Watcher;
 
 use crate::auth_editor::{AuthEditor, Owner, SetSecret};
 use crate::signal::Signal;
 use crate::store::Store;
+use crate::variables_dialog::VariablesDialog;
 use crate::{
     CancelRename, ConfirmRename, DeleteSelected, OpenSelected, RenameSelected, SelectChild,
     SelectNext, SelectParent, SelectPrevious, bench, theme,
@@ -83,6 +87,8 @@ pub(crate) enum CollectionEvent {
     OpenRequest { path: String, focus: bool },
     /// An edit of the tree is done; the collection has it.
     Edited(Edited),
+    /// Another environment is active, or none.
+    EnvironmentChosen,
 }
 
 /// A done edit, for the tabs that show its requests.
@@ -93,7 +99,12 @@ pub(crate) enum Edited {
     NewRequest { path: String, from_tab: bool },
     /// The request at `path` was saved from its tab, which showed `sent`.
     Saved { path: String, sent: Box<Request> },
-    /// A new folder, a reorder, an auth or a secret: no tab changes.
+    /// The variables at this place were saved.
+    Variables(VariablesPlace),
+    /// A new environment, by its file stem.
+    NewEnvironment(String),
+    /// A new folder, a reorder, an auth, a secret or a deleted environment:
+    /// no tab changes.
     Other,
     /// The request or folder at `from` is now at `to`; `before`: the
     /// collection before the edit.
@@ -145,11 +156,22 @@ pub(crate) enum Edit {
     },
     /// The value of a secret, in the keychain.
     SetSecret(SetSecret),
+    /// The variables of an environment, a folder or the collection.
+    Variables(Box<Save>),
+    /// An environment named `name`, with the variables of `from` if given.
+    NewEnvironment {
+        name: String,
+        from: Option<String>,
+    },
+    DeleteEnvironment {
+        stem: String,
+    },
 }
 
 impl Edit {
     /// Runs the command on `collection`. Returns the path of the entry it
-    /// made, renamed or moved, as the tree knows it (no `/` at the end).
+    /// made, renamed or moved, as the tree knows it (no `/` at the end); the
+    /// file stem of a new environment.
     fn run(
         &self,
         commands: Commands<'_>,
@@ -191,6 +213,18 @@ impl Edit {
                         keychain,
                     )
                     .map(|()| None);
+            }
+            Edit::Variables(save) => {
+                let Save { place, was, edited } = &**save;
+                return commands
+                    .save_variables(collection, place, was, edited, keychain)
+                    .map(|()| None);
+            }
+            Edit::NewEnvironment { name, from } => {
+                commands.create_environment(collection, name, from.as_deref())
+            }
+            Edit::DeleteEnvironment { stem } => {
+                return commands.delete_environment(collection, stem).map(|()| None);
             }
         }?;
         Ok(Some(path.trim_end_matches('/').to_owned()))
@@ -363,6 +397,30 @@ impl CollectionView {
     /// The folder of the open collection.
     pub(crate) fn folder(&self) -> Option<&str> {
         self.open.as_ref().map(|open| open.folder.as_str())
+    }
+
+    /// The environment chosen for the open collection, by file stem. It may
+    /// be gone from it.
+    pub(crate) fn chosen_environment<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
+        self.store.read(cx).state().environment(self.folder()?)
+    }
+
+    /// The environment that variables resolve with, by file stem.
+    pub(crate) fn environment<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
+        environments::active(self.collection()?, self.chosen_environment(cx))
+    }
+
+    /// Makes `stem` the active environment, or none. It is kept in the app's
+    /// state, not in the collection (Q20).
+    pub(crate) fn choose_environment(&mut self, stem: Option<&str>, cx: &mut Context<Self>) {
+        let Some(folder) = self.folder().map(str::to_owned) else {
+            return;
+        };
+        self.store.update(cx, |store, cx| {
+            store.update(|_, state| state.choose_environment(&folder, stem), cx);
+        });
+        cx.emit(CollectionEvent::EnvironmentChosen);
+        cx.notify();
     }
 
     #[cfg(test)]
@@ -667,10 +725,16 @@ impl CollectionView {
                         "{path} changed on disk since it was loaded: nothing was overwritten. \
                          The collection was loaded again; try once more."
                     ),
-                    CommandError::Keychain { message } => format!(
-                        "The keychain did not keep the credential, so nothing was saved: \
-                         {message}. A {{{{variable}}}} in its place needs no keychain."
-                    ),
+                    CommandError::Keychain { message } => match &edit {
+                        Edit::Variables(save) => format!(
+                            "The keychain failed, so {} was not saved: {message}.",
+                            save.place.path()
+                        ),
+                        _ => format!(
+                            "The keychain did not keep the credential, so nothing was saved: \
+                             {message}. A {{{{variable}}}} in its place needs no keychain."
+                        ),
+                    },
                     err => format!("{err}. The collection was loaded again."),
                 };
                 cx.emit(CollectionEvent::Failed(why));
@@ -682,6 +746,7 @@ impl CollectionView {
         open.collection = after;
         open.tree.reload(&open.collection);
         let selected = match &path {
+            Some(_) if matches!(edit, Edit::NewEnvironment { .. }) => None,
             Some(path) => open.tree.select(path),
             // The row after the deleted entry takes its place.
             None => row
@@ -711,6 +776,20 @@ impl CollectionView {
                 }
             }
             (Edit::Delete { path }, _) => Edited::Deleted { path: path.clone() },
+            (Edit::Variables(save), _) => Edited::Variables(save.place.clone()),
+            (Edit::NewEnvironment { .. }, Some(stem)) => {
+                // The first one is made to be used.
+                if self.environment(cx).is_none() {
+                    self.choose_environment(Some(&stem), cx);
+                }
+                Edited::NewEnvironment(stem)
+            }
+            (Edit::DeleteEnvironment { stem }, _) => {
+                if self.chosen_environment(cx) == Some(stem) {
+                    self.choose_environment(None, cx);
+                }
+                Edited::Other
+            }
             _ => Edited::Other,
         };
         cx.emit(CollectionEvent::Edited(done));
@@ -749,7 +828,73 @@ impl CollectionView {
             (EntryKind::Folder, _) => ("New folder", "Folder name"),
         };
         let request = request.map(Box::new);
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let make = move |name| {
+            let dir = dir.clone();
+            match kind {
+                EntryKind::Request => Edit::NewRequest {
+                    dir,
+                    name,
+                    request: request.clone(),
+                },
+                EntryKind::Folder => Edit::NewFolder { dir, name },
+            }
+        };
+        self.prompt_name(title, placeholder, "", None, make, window, cx);
+    }
+
+    /// Asks for the name of a new environment and makes it, with the
+    /// variables of the environment `from` if given.
+    pub(crate) fn prompt_environment(
+        &mut self,
+        from: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(collection) = self.collection() else {
+            return;
+        };
+        let from = from.and_then(|stem| collection.environments.get_key_value(stem));
+        let (title, name, note) = match from {
+            None => ("New environment", String::new(), None),
+            Some((_, entry)) => (
+                "Duplicate environment",
+                format!("{} copy", entry.file.name),
+                entry
+                    .file
+                    .variables
+                    .iter()
+                    .any(|(_, variable)| matches!(variable, Variable::Secret(_)))
+                    .then_some(
+                        "The values of its secrets are not copied: give them in the new one.",
+                    ),
+            ),
+        };
+        let from = from.map(|(stem, _)| stem.clone());
+        let make = move |name| Edit::NewEnvironment {
+            name,
+            from: from.clone(),
+        };
+        self.prompt_name(title, "Environment name", &name, note, make, window, cx);
+    }
+
+    /// Asks for a name in a dialog, starting from `name`, and runs the edit
+    /// that `make` makes with it. `note` goes under the input.
+    #[allow(clippy::too_many_arguments, reason = "the parts of one dialog")]
+    fn prompt_name(
+        &mut self,
+        title: &'static str,
+        placeholder: &'static str,
+        name: &str,
+        note: Option<&'static str>,
+        make: impl Fn(String) -> Edit + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder)
+                .default_value(name.to_owned())
+        });
         let this = cx.entity().downgrade();
         let create: Submit = {
             let input = input.clone();
@@ -758,15 +903,7 @@ impl CollectionView {
                 if name.is_empty() {
                     return false;
                 }
-                let dir = dir.clone();
-                let edit = match kind {
-                    EntryKind::Request => Edit::NewRequest {
-                        dir,
-                        name,
-                        request: request.clone(),
-                    },
-                    EntryKind::Folder => Edit::NewFolder { dir, name },
-                };
+                let edit = make(name);
                 let _ = this.update(cx, |this, cx| this.edit(edit, cx));
                 true
             })
@@ -774,7 +911,10 @@ impl CollectionView {
         let first = Cell::new(true);
         window.open_dialog(cx, move |dialog, window, cx| {
             if first.replace(false) {
-                input.update(cx, |input, cx| input.focus(window, cx));
+                input.update(cx, |input, cx| {
+                    input.focus(window, cx);
+                    input.select_all(window, cx);
+                });
             }
             let on_ok = create.clone();
             let on_click = create.clone();
@@ -786,6 +926,12 @@ impl CollectionView {
                         .debug_selector(|| "name-input".into())
                         .child(Input::new(&input)),
                 )
+                .children(note.map(|note| {
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(note)
+                }))
                 .on_ok(move |_, window, cx| on_ok(window, cx))
                 .footer(
                     DialogFooter::new()
@@ -953,8 +1099,7 @@ impl CollectionView {
         let open = self.open.as_ref()?;
         let collection = &open.collection;
         let cli = Variables::default();
-        // No environment can be chosen yet (milestone 9).
-        let scope = Scope::new(collection, None, &cli).ok()?;
+        let scope = Scope::new(collection, self.environment(cx), &cli).ok()?;
         let (owner, name, was, scope) = if dir.is_empty() {
             let file = &collection.file;
             (Owner::Collection, &file.name, &file.auth, scope)
@@ -1022,6 +1167,40 @@ impl CollectionView {
                 )
         });
         Some(editor)
+    }
+
+    /// Edits the environments in a dialog, with the active one on show.
+    /// Returns what the dialog shows.
+    pub(crate) fn edit_environments(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<VariablesDialog>> {
+        let drafts = Drafts::environments(self.collection()?, self.environment(cx));
+        Some(VariablesDialog::open(
+            "Environments".into(),
+            drafts,
+            window,
+            cx,
+        ))
+    }
+
+    /// Edits the variables of the folder at `dir`, or of the collection
+    /// (`""`), in a dialog. Returns what the dialog shows.
+    pub(crate) fn edit_variables(
+        &mut self,
+        dir: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<VariablesDialog>> {
+        let place = if dir.is_empty() {
+            VariablesPlace::Collection
+        } else {
+            VariablesPlace::Folder(dir.to_owned())
+        };
+        let drafts = Drafts::of(self.collection()?, place)?;
+        let title = format!("Variables of “{}”", drafts.selected()?.1.name);
+        Some(VariablesDialog::open(title.into(), drafts, window, cx))
     }
 
     /// The selected entry's path, for the keys that act on it.
@@ -1272,11 +1451,20 @@ impl CollectionView {
                 .xsmall()
                 .icon(IconName::FolderOpen)
                 .accessibility_label("Collection menu")
-                .tooltip("New request or folder, the collection's auth, open a collection")
+                .tooltip("New request or folder, the collection's settings, open a collection")
                 .dropdown_menu(move |menu, _, _| {
                     let open = this.clone();
+                    let environments = this.clone();
                     let mut menu = new_entry_items(menu, &this, "")
+                        .separator()
                         .item(auth_item(&this, ""))
+                        .item(variables_item(&this, ""))
+                        .item(
+                            PopupMenuItem::new("Environments…").on_click(move |_, window, cx| {
+                                let _ = environments
+                                    .update(cx, |this, cx| this.edit_environments(window, cx));
+                            }),
+                        )
                         .separator()
                         .item(
                             PopupMenuItem::new("Open folder…").on_click(move |_, _, cx| {
@@ -1379,6 +1567,15 @@ fn auth_item(view: &WeakEntity<CollectionView>, dir: &str) -> PopupMenuItem {
     })
 }
 
+/// "Variables…", of the folder at `dir` or of the collection (`""`).
+fn variables_item(view: &WeakEntity<CollectionView>, dir: &str) -> PopupMenuItem {
+    let view = view.clone();
+    let dir = dir.to_owned();
+    PopupMenuItem::new("Variables…").on_click(move |_, window, cx| {
+        let _ = view.update(cx, |view, cx| view.edit_variables(&dir, window, cx));
+    })
+}
+
 /// The context menu of the row of `path`, in the folder `dir` (its own for
 /// a folder).
 fn row_menu(
@@ -1407,7 +1604,9 @@ fn row_menu(
     };
     let menu = new_entry_items(menu, view, dir);
     let menu = if dir == path {
-        menu.item(auth_item(view, dir))
+        menu.separator()
+            .item(auth_item(view, dir))
+            .item(variables_item(view, dir))
     } else {
         menu
     };

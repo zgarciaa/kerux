@@ -38,6 +38,11 @@
 //! - `scale <percent> <window>`: draws the window as on a monitor with that
 //!   scale (Windows only; `window` is its handle).
 //! - `section <params|headers|body|auth>`: shows that section of the active tab.
+//! - `environment <stem>`: makes that environment of the open collection the
+//!   active one.
+//! - `environments`, `variables <folder>`: opens the dialog of the
+//!   environments, or of the variables of the folder (none: the collection).
+//! - `close-dialog`: closes it.
 //! - `body <file>`: shows the file as the active tab's JSON body, in the
 //!   Body section, with the focus in its editor at the start; `bytes=<n>`.
 //! - `type <text>`: types each character of `text` (`a`–`z`, `0`–`9`) through GPUI's key
@@ -521,6 +526,29 @@ fn run_op(op: Op<'_>, target: &Target, cx: &mut App) {
                 .request(cx)
                 .update(cx, |view, cx| view.show_section(section, cx));
         }
+        "environment" => {
+            let stem = op.args.to_owned();
+            target.change_shell("environment", cx, |shell, _, cx| {
+                let view = shell.collection_view().clone();
+                view.update(cx, |view, cx| view.choose_environment(Some(&stem), cx));
+            });
+        }
+        "environments" => target.change_shell("environments", cx, |shell, window, cx| {
+            let view = shell.collection_view().clone();
+            view.update(cx, |view, cx| view.edit_environments(window, cx));
+        }),
+        "variables" => {
+            let dir = op.args.to_owned();
+            target.change_shell("variables", cx, |shell, window, cx| {
+                let view = shell.collection_view().clone();
+                view.update(cx, |view, cx| view.edit_variables(&dir, window, cx));
+            });
+        }
+        "close-dialog" => target.change_shell("close-dialog", cx, |_, window, cx| {
+            use gpui_kit::component::WindowExt as _;
+            window.close_dialog(cx);
+            cx.notify();
+        }),
         "body" => {
             let path = PathBuf::from(op.args);
             let view = target.request(cx);

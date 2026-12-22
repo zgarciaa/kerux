@@ -32,11 +32,12 @@ use kerux_core::view::tabs::{DiskFlag, Linked, Tabs, draft_title};
 
 use crate::auth_editor::SetSecret;
 use crate::collection_view::{CollectionEvent, CollectionView, Edit, Edited, Preload, Services};
+use crate::environment_picker::EnvironmentPicker;
 use crate::split::{DragSidebar, Layout, sidebar_handle};
 use crate::store::{Loaded, SaveFailed, Store};
 use crate::{
     CloseTab, DarkTheme, FocusUrl, LargerText, LightTheme, NewRequest, NewTab, OpenCollection,
-    RequestView, SaveRequest, SmallerText, SystemTheme, bench, theme,
+    RequestView, SaveRequest, SmallerText, SwitchEnvironment, SystemTheme, bench, theme,
 };
 
 /// Key context of the window, for key bindings.
@@ -66,6 +67,7 @@ pub struct Shell {
     store: Entity<Store>,
     layout: Entity<Layout>,
     collection_view: Entity<CollectionView>,
+    environments: Entity<EnvironmentPicker>,
     /// The collection folder the tabs' links are paths of.
     links_folder: Option<String>,
     tabs: Tabs<OpenTab>,
@@ -90,6 +92,8 @@ impl Shell {
         let state = store.read(cx).state().clone();
         let layout = cx.new(|_| Layout::new(&state));
         let collection_view = cx.new(|cx| CollectionView::new(services, store.clone(), cx));
+
+        let environments = cx.new(|cx| EnvironmentPicker::new(collection_view.clone(), cx));
 
         let open = state
             .tabs
@@ -128,6 +132,7 @@ impl Shell {
             store,
             layout,
             collection_view,
+            environments,
             links_folder: state.last_collection.clone(),
             tabs,
             tab_scroll: ScrollHandle::new(),
@@ -186,6 +191,7 @@ impl Shell {
                 self.open_request(path, *focus, window, cx);
             }
             CollectionEvent::Edited(edited) => self.on_edited(edited, window, cx),
+            CollectionEvent::EnvironmentChosen => self.update_places(window, cx),
         }
     }
 
@@ -217,7 +223,10 @@ impl Shell {
                 }
             }
             Edited::Saved { path, sent } => self.saved(path, sent, window, cx),
-            Edited::NewRequest { .. } | Edited::Other => {}
+            Edited::NewRequest { .. }
+            | Edited::Variables(_)
+            | Edited::NewEnvironment(_)
+            | Edited::Other => {}
         }
         self.reload_tabs(window, cx);
         match edited {
@@ -360,10 +369,9 @@ impl Shell {
     }
 
     /// Tells each tab the collection's folder, which picked files are
-    /// relative to, and which variables resolve where its request is, and the
-    /// auth it inherits: in its folders for a linked tab, at the collection's
-    /// top level for the others. No environment can be chosen yet (milestone 9): what only an
-    /// environment defines does not resolve.
+    /// relative to, and which variables resolve where its request is with the
+    /// active environment, and the auth it inherits: in its folders for a
+    /// linked tab, at the collection's top level for the others.
     fn update_places(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cli = Variables::default();
         let mut updates = Vec::new();
@@ -373,7 +381,8 @@ impl Shell {
                     self.collection_view.read(cx).folder() == self.links_folder.as_deref()
                 });
             let scoped = collection.and_then(|collection| {
-                Some((Scope::new(collection, None, &cli).ok()?, collection))
+                let environment = self.collection_view.read(cx).environment(cx);
+                Some((Scope::new(collection, environment, &cli).ok()?, collection))
             });
             let top = Arc::new(
                 scoped
@@ -572,33 +581,43 @@ impl Shell {
         TitleBar::new()
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Kerux"))
             .child(
-                div().pr_2().child(
-                    Button::new("settings")
-                        .ghost()
-                        .small()
-                        .icon(IconName::Settings)
-                        .accessibility_label("Settings")
-                        .tooltip("Settings")
-                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                            let of = |choice| theme == choice;
-                            menu.action_context(context.clone())
-                                .label("Theme")
-                                .menu_with_check(
-                                    "System",
-                                    of(ThemeChoice::System),
-                                    Box::new(SystemTheme),
-                                )
-                                .menu_with_check(
-                                    "Light",
-                                    of(ThemeChoice::Light),
-                                    Box::new(LightTheme),
-                                )
-                                .menu_with_check("Dark", of(ThemeChoice::Dark), Box::new(DarkTheme))
-                                .separator()
-                                .menu("Larger text", Box::new(LargerText))
-                                .menu("Smaller text", Box::new(SmallerText))
-                        }),
-                ),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .pr_2()
+                    .child(self.environments.clone())
+                    .child(
+                        Button::new("settings")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Settings)
+                            .accessibility_label("Settings")
+                            .tooltip("Settings")
+                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                                let of = |choice| theme == choice;
+                                menu.action_context(context.clone())
+                                    .label("Theme")
+                                    .menu_with_check(
+                                        "System",
+                                        of(ThemeChoice::System),
+                                        Box::new(SystemTheme),
+                                    )
+                                    .menu_with_check(
+                                        "Light",
+                                        of(ThemeChoice::Light),
+                                        Box::new(LightTheme),
+                                    )
+                                    .menu_with_check(
+                                        "Dark",
+                                        of(ThemeChoice::Dark),
+                                        Box::new(DarkTheme),
+                                    )
+                                    .separator()
+                                    .menu("Larger text", Box::new(LargerText))
+                                    .menu("Smaller text", Box::new(SmallerText))
+                            }),
+                    ),
             )
     }
 
@@ -844,6 +863,10 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &FocusUrl, window, cx| {
                 this.focus_active(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &SwitchEnvironment, window, cx| {
+                this.environments
+                    .update(cx, |picker, cx| picker.toggle(window, cx));
+            }))
             .on_action(cx.listener(|this, _: &OpenCollection, _, cx| {
                 this.collection_view
                     .update(cx, |view, cx| view.prompt_open(cx));
@@ -910,6 +933,7 @@ mod tests {
 
     use super::*;
     use crate::auth_editor::AuthEditor;
+    use crate::variables_dialog::VariablesDialog;
     use crate::{METHODS, keymap};
 
     /// The shell's tests send nothing.
@@ -935,6 +959,9 @@ mod tests {
     #[derive(Default)]
     struct TestKeychain(std::sync::Mutex<std::collections::BTreeMap<String, Sensitive>>);
 
+    /// A value that [`TestKeychain`] does not take.
+    const REFUSED: &str = "refused";
+
     impl TestKeychain {
         fn entry(key: &SecretKey<'_>) -> String {
             format!("{}/{}", key.environment.unwrap_or_default(), key.name)
@@ -955,6 +982,9 @@ mod tests {
         }
 
         fn set(&self, key: &SecretKey<'_>, value: &Sensitive) -> Result<(), KeychainError> {
+            if value.expose() == REFUSED {
+                return Err(KeychainError::new("it is locked"));
+            }
             let mut entries = self.0.lock().unwrap();
             entries.insert(Self::entry(key), value.clone());
             Ok(())
@@ -2432,5 +2462,323 @@ mod tests {
         assert!(!all_files(&api).contains("s3cr3t"));
         assert_eq!(tab_marks(&shell, cx), [("Log in".into(), false, false)]);
         assert_eq!(active_request(&shell, cx).auth, Auth::Inherit);
+    }
+
+    /// [`collection_dir`] with the environments `ci` and `local`: `host` is
+    /// defined only there, and `get.toml` uses it.
+    fn environments_dir(test: &str) -> PathBuf {
+        let api = collection_dir(test);
+        for (stem, name) in [("ci", "CI"), ("local", "Local")] {
+            let file = format!(
+                "name = \"{name}\"\n\n[variables]\n# The server.\nhost = \"{stem}.test\"\n\
+                 token = {{ secret = true }}\n"
+            );
+            write(&api, &format!("environments/{stem}.toml"), &file);
+        }
+        write(
+            &api,
+            "get.toml",
+            &request_file("Get items", "GET", "https://{{host}}/items"),
+        );
+        api
+    }
+
+    fn active_environment(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
+        cx.update(|_, cx| {
+            let view = shell.read(cx).collection_view.read(cx);
+            view.environment(cx).map(str::to_owned)
+        })
+    }
+
+    /// Whether the variable in the active tab's URL resolves.
+    fn url_resolves(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
+        let url = cx.update(|_, cx| shell.read(cx).active().read(cx).url_input().clone());
+        marks(&url, cx).iter().all(|(_, resolved)| *resolved)
+    }
+
+    #[gpui_kit::test]
+    fn the_environment_is_chosen_with_the_keys_and_remembered(cx: &mut TestAppContext) {
+        let api = environments_dir("environment");
+        let config = scratch("environment");
+        let files = all_files(&api);
+        {
+            let (shell, cx) = open(&config, cx);
+            assert!(bounds("environment", cx).is_none());
+            open_collection(&shell, &api, cx);
+            click("tree-get.toml", cx);
+            focus_url(&shell, cx);
+            assert!(!url_resolves(&shell, cx));
+
+            // No environment, CI, Local.
+            cx.simulate_keystrokes(keymap::SWITCH_ENVIRONMENT);
+            cx.run_until_parked();
+            cx.simulate_keystrokes("down down down enter");
+            cx.run_until_parked();
+            assert_eq!(active_environment(&shell, cx).as_deref(), Some("local"));
+            assert!(url_resolves(&shell, cx));
+            // The focus went back to the URL.
+            cx.simulate_input("?a=1");
+            assert_eq!(tabs(&shell, cx).0, ["https://{{host}}/items?a=1"]);
+
+            // The same key closes the menu, and so does the button.
+            for close in [true, false] {
+                cx.simulate_keystrokes(keymap::SWITCH_ENVIRONMENT);
+                cx.run_until_parked();
+                let open = |cx: &mut VisualTestContext| {
+                    cx.update(|_, cx| shell.read(cx).environments.read(cx).is_open())
+                };
+                assert!(open(cx));
+                if close {
+                    cx.simulate_keystrokes(keymap::SWITCH_ENVIRONMENT);
+                    cx.run_until_parked();
+                } else {
+                    click("environment", cx);
+                }
+                assert!(!open(cx));
+            }
+            wait_for_save(cx);
+        }
+        // Nothing of it is in the collection.
+        assert_eq!(all_files(&api), files);
+
+        let (shell, cx) = open(&config, cx);
+        assert_eq!(active_environment(&shell, cx).as_deref(), Some("local"));
+        assert!(url_resolves(&shell, cx));
+        // Its file goes: nothing resolves with it, and it comes back with it.
+        cx.executor().allow_parking();
+        let local = api.join("environments/local.toml");
+        let away = config.join("local.toml");
+        std::fs::rename(&local, &away).unwrap();
+        wait_until(cx, |cx| active_environment(&shell, cx).is_none());
+        wait_until(cx, |cx| !url_resolves(&shell, cx));
+        std::fs::rename(&away, &local).unwrap();
+        wait_until(cx, |cx| url_resolves(&shell, cx));
+    }
+
+    fn edit_environments(
+        shell: &Entity<Shell>,
+        cx: &mut VisualTestContext,
+    ) -> Entity<VariablesDialog> {
+        let dialog = cx.update(|window, cx| {
+            let view = shell.read(cx).collection_view.clone();
+            view.update(cx, |view, cx| view.edit_environments(window, cx))
+        });
+        cx.run_until_parked();
+        dialog.unwrap()
+    }
+
+    const SELECT_ALL: &str = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+
+    /// Types `text` in place of what the input has.
+    fn retype(selector: &str, text: &str, cx: &mut VisualTestContext) {
+        click(selector, cx);
+        cx.simulate_keystrokes(SELECT_ALL);
+        cx.simulate_input(text);
+        cx.run_until_parked();
+    }
+
+    fn is_shown(selector: &str, cx: &mut VisualTestContext) -> bool {
+        bounds(selector, cx).is_some()
+    }
+
+    #[gpui_kit::test]
+    fn environments_are_edited_and_their_secrets_go_to_the_keychain(cx: &mut TestAppContext) {
+        let api = environments_dir("edit-environments");
+        let config = scratch("edit-environments");
+        let keychain = Arc::new(TestKeychain::default());
+        let (shell, cx) = open_with(&config, keychain.clone(), cx);
+        open_collection(&shell, &api, cx);
+        cx.executor().allow_parking();
+        let dialog = edit_environments(&shell, cx);
+
+        // CI: another name, and a value for its secret. Rows: host, token.
+        retype("environment-name", "Pipeline", cx);
+        type_in("variable-value-1", "s3cr3t-1", cx);
+        let masked = |index: usize, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let input = dialog.read(cx).value_input(index).read(cx);
+                input.presentation().is_masked()
+            })
+        };
+        assert!(masked(1, cx) && !masked(0, cx));
+        // Local, without saving first: a variable typed, then made a secret.
+        click("environment-local", cx);
+        retype("variable-value-0", "localhost", cx);
+        click("add-variable", cx);
+        cx.simulate_input("bad name");
+        assert!(is_shown("variable-problem-2", cx));
+        type_in("variable-value-2", "s3cr3t-2", cx);
+        click("variable-secret-2", cx);
+        assert!(masked(2, cx));
+        // It cannot be saved like this, from another environment either.
+        click("environment-ci", cx);
+        click("save-variables", cx);
+        assert!(is_shown("variable-problem-2", cx));
+        retype("variable-name-2", "password", cx);
+        click("save-variables", cx);
+        wait_until(cx, |cx| !is_shown("variables-dialog", cx));
+
+        assert_eq!(
+            read(&api, "environments/ci.toml"),
+            "name = \"Pipeline\"\n\n[variables]\n# The server.\nhost = \"ci.test\"\n\
+             token = { secret = true }\n"
+        );
+        assert_eq!(
+            read(&api, "environments/local.toml"),
+            "name = \"Local\"\n\n[variables]\n# The server.\nhost = \"localhost\"\n\
+             token = { secret = true }\npassword = { secret = true }\n"
+        );
+        let secret = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        assert_eq!(
+            keychain.all(),
+            [
+                secret("ci/token", "s3cr3t-1"),
+                secret("local/password", "s3cr3t-2")
+            ]
+        );
+        wait_for_save(cx);
+        assert!(!all_files(&api).contains("s3cr3t") && !all_files(&config).contains("s3cr3t"));
+    }
+
+    #[gpui_kit::test]
+    fn environments_are_created_duplicated_and_deleted(cx: &mut TestAppContext) {
+        let api = collection_dir("new-environments");
+        let config = scratch("new-environments");
+        let (shell, cx) = open(&config, cx);
+        open_collection(&shell, &api, cx);
+        cx.executor().allow_parking();
+        edit_environments(&shell, cx);
+
+        // The first one is made to be used.
+        click("new-environment", cx);
+        cx.simulate_input("Pre prod");
+        click("create-new", cx);
+        wait_until(cx, |cx| is_shown("environment-pre-prod", cx));
+        assert_eq!(active_environment(&shell, cx).as_deref(), Some("pre-prod"));
+        click("add-variable", cx);
+        cx.simulate_input("host");
+        type_in("variable-value-0", "a.test", cx);
+        // A copy would be of what is saved.
+        click("duplicate-environment", cx);
+        assert!(!is_shown("name-input", cx));
+        click("save-variables", cx);
+        wait_until(cx, |cx| !is_shown("variables-dialog", cx));
+
+        edit_environments(&shell, cx);
+        click("duplicate-environment", cx);
+        cx.simulate_keystrokes("enter");
+        wait_until(cx, |cx| is_shown("environment-pre-prod-copy", cx));
+        assert_eq!(
+            read(&api, "environments/pre-prod-copy.toml"),
+            "name = \"Pre prod copy\"\n\n[variables]\nhost = \"a.test\"\n"
+        );
+        assert_eq!(active_environment(&shell, cx).as_deref(), Some("pre-prod"));
+
+        // The active one goes to the trash: none is active.
+        click("environment-pre-prod", cx);
+        click("delete-environment", cx);
+        cx.simulate_keystrokes("enter");
+        wait_until(cx, |cx| !is_shown("environment-pre-prod", cx));
+        assert!(config.join("trash/pre-prod.toml").exists());
+        assert_eq!(active_environment(&shell, cx), None);
+        assert!(is_shown("environment-pre-prod-copy", cx));
+    }
+
+    #[gpui_kit::test]
+    fn variables_that_do_not_save_stay_in_the_dialog(cx: &mut TestAppContext) {
+        let api = environments_dir("environment-conflict");
+        let (shell, cx) = open(&scratch("environment-conflict"), cx);
+        open_collection(&shell, &api, cx);
+        cx.executor().allow_parking();
+        edit_environments(&shell, cx);
+        retype("variable-value-0", "mine.test", cx);
+        // Changed on disk: the edit stays, and the dialog says so.
+        write(
+            &api,
+            "environments/ci.toml",
+            "name = \"CI\"\n\n[variables]\nhost = \"theirs.test\"\nextra = \"1\"\n",
+        );
+        wait_until(cx, |cx| is_shown("variables-changed", cx));
+        click("save-variables", cx);
+        wait_until(cx, |cx| !is_shown("variables-dialog", cx));
+        assert_eq!(
+            read(&api, "environments/ci.toml"),
+            "name = \"CI\"\n\n[variables]\nhost = \"mine.test\"\ntoken = { secret = true }\n"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_keychain_that_fails_keeps_what_was_typed(cx: &mut TestAppContext) {
+        let api = environments_dir("environment-keychain");
+        let keychain = Arc::new(TestKeychain::default());
+        let (shell, cx) = open_with(&scratch("environment-keychain"), keychain.clone(), cx);
+        open_collection(&shell, &api, cx);
+        cx.executor().allow_parking();
+        let before = all_files(&api);
+        edit_environments(&shell, cx);
+        retype("variable-value-0", "mine.test", cx);
+        type_in("variable-value-1", REFUSED, cx);
+        click("save-variables", cx);
+        wait_until(cx, |cx| is_shown("variables-error", cx));
+        assert!(is_shown("variables-dialog", cx));
+        assert_eq!(all_files(&api), before);
+        assert!(keychain.all().is_empty());
+
+        // Both edits are still there to save.
+        retype("variable-value-1", "s3cr3t", cx);
+        click("save-variables", cx);
+        wait_until(cx, |cx| !is_shown("variables-dialog", cx));
+        assert!(read(&api, "environments/ci.toml").contains("mine.test"));
+        assert_eq!(
+            keychain.all(),
+            [("ci/token".to_owned(), "s3cr3t".to_owned())]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn folders_and_the_collection_have_variables(cx: &mut TestAppContext) {
+        let api = collection_dir("folder-variables");
+        let keychain = Arc::new(TestKeychain::default());
+        let (shell, cx) = open_with(&scratch("folder-variables"), keychain.clone(), cx);
+        open_collection(&shell, &api, cx);
+        cx.executor().allow_parking();
+        click("tree-users", cx);
+        click("tree-users/log-in.toml", cx);
+        focus_url(&shell, cx);
+        cx.simulate_input("/{{user}}/{{key}}");
+        assert!(!url_resolves(&shell, cx));
+        for (dir, name, value) in [("users", "user", "ada"), ("", "key", "s3cr3t")] {
+            cx.update(|window, cx| {
+                let view = shell.read(cx).collection_view.clone();
+                view.update(cx, |view, cx| view.edit_variables(dir, window, cx))
+                    .unwrap();
+            });
+            cx.run_until_parked();
+            assert!(!is_shown("new-environment", cx));
+            click("add-variable", cx);
+            cx.simulate_input(name);
+            type_in("variable-value-0", value, cx);
+            // Only the collection has secrets.
+            assert_eq!(is_shown("variable-secret-0", cx), dir.is_empty());
+            if dir.is_empty() {
+                click("variable-secret-0", cx);
+            }
+            // Enter saves too.
+            click("variable-value-0", cx);
+            cx.simulate_keystrokes("enter");
+            wait_until(cx, |cx| !is_shown("variables-dialog", cx));
+        }
+        assert_eq!(
+            read(&api, "users/folder.toml"),
+            "name = \"Users\"\n\n[variables]\nuser = \"ada\"\n"
+        );
+        assert!(read(&api, "collection.toml").ends_with("[variables]\nkey = { secret = true }\n"));
+        assert_eq!(keychain.all(), [("/key".to_owned(), "s3cr3t".to_owned())]);
+        // The tab with edits resolves them at once.
+        assert!(url_resolves(&shell, cx));
     }
 }
