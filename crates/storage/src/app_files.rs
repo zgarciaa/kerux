@@ -107,6 +107,13 @@ fn state_text(state: &State) -> String {
         let recent: Vec<String> = state.recent_collections.iter().map(|f| basic(f)).collect();
         let _ = writeln!(out, "recent_collections = [{}]", recent.join(", "));
     }
+    if !state.environments.is_empty() {
+        let environments = state.environments.iter();
+        let environments: Vec<String> = environments
+            .map(|(folder, stem)| format!("{} = {}", basic(folder), basic(stem)))
+            .collect();
+        let _ = writeln!(out, "environments = {{ {} }}", environments.join(", "));
+    }
     // `{:?}` always has a decimal point, which makes it a TOML float.
     let _ = writeln!(out, "sidebar_width = {:?}", state.sidebar_width);
     let _ = writeln!(out, "editor_ratio = {:?}", state.editor_ratio);
@@ -264,6 +271,11 @@ mod tests {
         let state = State {
             last_collection: Some(r#"C:\apis\"one""#.into()),
             recent_collections: vec![r#"C:\apis\"one""#.into(), "/srv/two".into()],
+            environments: [
+                (r#"C:\apis\"one""#.to_owned(), "ci".to_owned()),
+                ("/srv/two".to_owned(), "crear-sesión".to_owned()),
+            ]
+            .into(),
             sidebar_width: 300.0,
             editor_ratio: 0.333,
             active_tab: 1,

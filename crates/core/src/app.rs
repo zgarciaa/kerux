@@ -2,6 +2,7 @@
 //! [`State`] of the window. Both live in the platform's config folder, never
 //! in a collection (Q20); `kerux-storage` reads and writes the files.
 
+use std::collections::BTreeMap;
 use std::ops::{Range, RangeInclusive};
 
 use serde::Deserialize;
@@ -80,6 +81,10 @@ pub struct State {
     /// Collection folders opened before, the latest first, at most
     /// [`RECENT_COLLECTIONS`].
     pub recent_collections: Vec<String>,
+    /// The file stem of the active environment of each recent collection
+    /// that has one, by the collection's folder
+    /// ([Q20](../../../docs/open-questions.md#q20)).
+    pub environments: BTreeMap<String, String>,
     /// In logical pixels.
     pub sidebar_width: f32,
     /// The share of a tab's height its request editor takes.
@@ -94,6 +99,7 @@ impl Default for State {
         State {
             last_collection: None,
             recent_collections: Vec::new(),
+            environments: BTreeMap::new(),
             sidebar_width: 240.0,
             editor_ratio: 0.4,
             active_tab: 0,
@@ -116,7 +122,7 @@ impl State {
         self.sidebar_width = fix(self.sidebar_width, SIDEBAR_WIDTHS, default.sidebar_width);
         self.editor_ratio = fix(self.editor_ratio, EDITOR_RATIOS, default.editor_ratio);
         self.active_tab = self.active_tab.min(self.tabs.len().saturating_sub(1));
-        self.recent_collections.truncate(RECENT_COLLECTIONS);
+        self.keep_recent();
         self
     }
 
@@ -125,8 +131,36 @@ impl State {
     pub fn opened(&mut self, folder: &str) {
         self.recent_collections.retain(|recent| recent != folder);
         self.recent_collections.insert(0, folder.to_owned());
-        self.recent_collections.truncate(RECENT_COLLECTIONS);
+        self.keep_recent();
         self.last_collection = Some(folder.to_owned());
+    }
+
+    /// Forgets the collections that are no longer recent.
+    fn keep_recent(&mut self) {
+        self.recent_collections.truncate(RECENT_COLLECTIONS);
+        let recent = &self.recent_collections;
+        self.environments
+            .retain(|folder, _| recent.contains(folder));
+    }
+
+    /// The environment chosen for the collection in `folder`. It may not be
+    /// in the collection any more
+    /// ([`active`](crate::view::environments::active)).
+    pub fn environment(&self, folder: &str) -> Option<&str> {
+        self.environments.get(folder).map(String::as_str)
+    }
+
+    /// Makes `stem` the active environment of the collection in `folder`,
+    /// or none.
+    pub fn choose_environment(&mut self, folder: &str, stem: Option<&str>) {
+        match stem {
+            Some(stem) => {
+                self.environments.insert(folder.to_owned(), stem.to_owned());
+            }
+            None => {
+                self.environments.remove(folder);
+            }
+        }
     }
 }
 
@@ -434,6 +468,28 @@ mod tests {
             ..State::default()
         };
         assert_eq!(long.sane().recent_collections.len(), RECENT_COLLECTIONS);
+    }
+
+    #[test]
+    fn each_recent_collection_has_its_environment() {
+        let mut state = State::default();
+        for folder in ["a", "b"] {
+            state.opened(folder);
+            state.choose_environment(folder, Some("ci"));
+        }
+        state.choose_environment("a", Some("local"));
+        state.choose_environment("b", None);
+        assert_eq!(
+            (state.environment("a"), state.environment("b")),
+            (Some("local"), None)
+        );
+        // `a` is the second: it goes when these fill the rest of the list.
+        for n in 1..RECENT_COLLECTIONS {
+            assert_eq!(state.environment("a"), Some("local"));
+            state.opened(&n.to_string());
+        }
+        assert_eq!(state.environment("a"), None);
+        assert!(state.environments.is_empty());
     }
 
     #[test]
