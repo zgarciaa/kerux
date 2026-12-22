@@ -170,6 +170,15 @@ environments and for the variables of a folder or the collection, over
 `kerux_core::view::{environments, variables}`; `Commands::save_variables`,
 `create_environment`, `delete_environment`; a rename keeps the file, a
 duplicate has no secret values (Q37).
+Milestone 10 (send, status and response tabs) done 2026-12-22:
+`kerux_core::send::SendPlace` (what sending takes from the collection; a
+missing variable or secret is a `NotSent`, not in the history),
+`kerux_core::view::response` (summary, rows, cookies), the GUI's `Sender`
+(client, keychain, history opened by the first send) and response pane
+(`request_view/response.rs`: Body, Headers, Cookies, Timings, Tests);
+Mod+Enter and Esc work from the tree too; one cookie jar per collection for
+the session (Q20); bench op `response`. The Linux binary is over budget
+(42.8 MiB, 40.2 with milestone 9).
 
 ## Hard rules
 
