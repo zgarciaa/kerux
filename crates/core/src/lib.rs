@@ -17,6 +17,7 @@ pub mod new_collection;
 pub mod prepare;
 mod redact;
 pub mod run;
+pub mod send;
 pub mod slug;
 pub mod storage;
 pub mod vars;
@@ -33,4 +34,5 @@ pub use http::{
 pub use new_collection::{NewCollection, NewFolder, NewItem, PossibleSecrets};
 pub use prepare::{prepare, prepare_request};
 pub use run::{Run, RunError, RunOptions};
+pub use send::{NotSent, SendPlace};
 pub use storage::{Expect, FileRef, OpenError, Storage, Trash, WriteError};
