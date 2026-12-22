@@ -163,6 +163,13 @@ collection; a credential typed as text becomes a secret of the collection
 on save (Q36; `Commands::save_edited_request`,
 `create_edited_request`, `save_auth`), "Set value…" sets a declared one;
 tests use a keychain in memory.
+Milestone 9 (environments) done 2026-12-22: a selector in the title bar
+(Mod+E, `environment_picker.rs`), the choice per collection in `state.toml`
+(`State::environments`, Q20); one dialog (`variables_dialog.rs`) for the
+environments and for the variables of a folder or the collection, over
+`kerux_core::view::{environments, variables}`; `Commands::save_variables`,
+`create_environment`, `delete_environment`; a rename keeps the file, a
+duplicate has no secret values (Q37).
 
 ## Hard rules
 

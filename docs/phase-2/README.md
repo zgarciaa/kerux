@@ -38,7 +38,7 @@ keybindings (the table is fixed in v0.1); search inside a response.
 | 6 | [Request editor: URL, params, headers](m06-request-editor.md) | M | gui, core | Done 2026-12-16 |
 | 7 | [Body editor](m07-body-editor.md) | M | gui | Done 2026-12-21 |
 | 8 | [Auth tab](m08-auth-tab.md) | S | gui, core | Done 2026-12-21 |
-| 9 | [Environments](m09-environments.md) | M | gui, core | Proposed |
+| 9 | [Environments](m09-environments.md) | M | gui, core | Done 2026-12-22 |
 | 10 | [Send, status and response tabs](m10-send-response.md) | M | gui | Proposed |
 | 11 | [JSON viewer with folding](m11-json-viewer.md) | M | gui, core | Proposed |
 | 12 | [History panel](m12-history.md) | S | gui | Proposed |
