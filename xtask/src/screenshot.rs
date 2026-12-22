@@ -32,7 +32,7 @@ const SETTLE: Duration = Duration::from_millis(500);
 const THEMES: [&str; 2] = ["light", "dark"];
 
 /// A screen, and the ops that lead to it from the one before.
-const SCREENS: [(&str, &[(&str, &str)]); 8] = [
+const SCREENS: [(&str, &[(&str, &str)]); 10] = [
     ("empty", &[]),
     (
         "response",
@@ -73,6 +73,14 @@ const SCREENS: [(&str, &[(&str, &str)]); 8] = [
             ("request", "admin/upload-archive.toml"),
             ("section", "auth"),
         ],
+    ),
+    (
+        "environments",
+        &[("environment", "local"), ("environments", "")],
+    ),
+    (
+        "variables-folder",
+        &[("close-dialog", ""), ("variables", "users")],
     ),
 ];
 
