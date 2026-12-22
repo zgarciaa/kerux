@@ -10,6 +10,7 @@
 mod auth_editor;
 pub mod bench;
 mod collection_view;
+mod environment_picker;
 mod keymap;
 mod request_view;
 mod response_viewer;
@@ -18,6 +19,7 @@ mod signal;
 mod split;
 mod store;
 mod theme;
+mod variables_dialog;
 
 pub use request_view::{METHODS, RequestState, RequestView, SendRequested};
 pub use shell::Shell;
@@ -81,7 +83,9 @@ actions!(
         /// the collection, after asking its name.
         SaveRequest,
         /// Put the focus on the active tab's URL.
-        FocusUrl
+        FocusUrl,
+        /// Open or close the menu of the collection's environments.
+        SwitchEnvironment
     ]
 );
 
